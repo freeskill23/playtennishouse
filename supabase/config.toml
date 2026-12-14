@@ -1,8 +1,23 @@
-[functions.admin-notice-reply]
+[functions.fetch-product-info]
+verify_jwt = true
+
+[functions.admin-reset-password]
+verify_jwt = true
+
+[functions.admin-delete-user]
+verify_jwt = true
+
+[functions.charge-subscription]
+verify_jwt = true
+
+[functions.confirm-subscription-payment]
+verify_jwt = true
+
+[functions.portone-webhook]
 verify_jwt = false
 
-[functions.admin-users]
+[functions.diag-portone-secret]
 verify_jwt = false
 
-[functions.telegram-notify]
-verify_jwt = false
+[functions.verify-payment]
+verify_jwt = true

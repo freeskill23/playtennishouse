@@ -8,6 +8,19 @@ const PORTONE_API_SECRET = Deno.env.get("PORTONE_API_SECRET") ?? "";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
+async function portoneAccessToken(): Promise<string> {
+  const response = await fetch("https://api.portone.io/login/api-secret", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ apiSecret: PORTONE_API_SECRET }),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || typeof body?.accessToken !== "string") {
+    throw new Error(`PortOne 인증 실패 (${response.status})`);
+  }
+  return body.accessToken;
+}
+
 function adminHeaders() {
   return {
     "Content-Type": "application/json",
@@ -41,7 +54,7 @@ async function activateSubscription(paymentId: string): Promise<boolean> {
   }
 
   const planRes = await fetch(
-    `${SUPABASE_URL}/rest/v1/subscription_plans?id=eq.${encodeURIComponent(subPayment.plan_id)}&select=id,tier,is_active`,
+    `${SUPABASE_URL}/rest/v1/subscription_plans?id=eq.${encodeURIComponent(subPayment.plan_id)}&select=id,tier,is_active,monthly_price,annual_price`,
     { headers: adminHeaders() },
   );
   if (!planRes.ok) {
@@ -53,6 +66,12 @@ async function activateSubscription(paymentId: string): Promise<boolean> {
   if (!plan || !plan.is_active) return false;
 
   const period = subPayment.billing_period === "annual" ? "annual" : "monthly";
+  const expectedAmount = period === "annual" ? plan.annual_price : plan.monthly_price;
+  if (!expectedAmount || Number(subPayment.amount) !== Number(expectedAmount)) {
+    console.error("webhook: subscription amount mismatch", paymentId);
+    return false;
+  }
+
   const startedAt = new Date().toISOString();
   const expiresAt = new Date();
   if (period === "annual") expiresAt.setFullYear(expiresAt.getFullYear() + 1);
@@ -129,55 +148,65 @@ Deno.serve(async (req: Request) => {
 
     // Determine payment status from multiple sources, most authoritative first.
     let paymentStatus: string | null = null;
+    let portoneHttpStatus: number | null = null;
+    let portoneError: string | null = null;
+    let verifiedAmount: number | null = null;
 
     // 1. Try PortOne API verification
     if (PORTONE_API_SECRET) {
       try {
-        const verifyRes = await fetch(`https://api.portone.io/v2/payments/${encodeURIComponent(paymentId)}`, {
+        const portoneAccessTokenValue = await portoneAccessToken();
+        const verifyRes = await fetch(`https://api.portone.io/payments/${encodeURIComponent(paymentId)}`, {
           method: "GET",
-          headers: { "Authorization": `PortOne ${PORTONE_API_SECRET}` },
+          headers: { Authorization: `Bearer ${portoneAccessTokenValue}` },
         });
         if (verifyRes.ok) {
           const payment = await verifyRes.json();
           paymentStatus = payment?.status ?? null;
+          const amount = Number(payment?.amount?.total);
+          verifiedAmount = Number.isFinite(amount) ? amount : null;
+        } else {
+          const errBody = await verifyRes.text().catch(() => "");
+          console.error("webhook: portone verify failed", verifyRes.status, errBody);
+          try {
+            portoneError = JSON.parse(errBody)?.message ?? errBody.slice(0, 200);
+          } catch {
+            portoneError = errBody.slice(0, 200);
+          }
         }
+        portoneHttpStatus = verifyRes.status;
       } catch {
         // Network error — fall through to webhook payload
       }
     }
 
-    // 2. Fall back to the webhook payload's own status field.
-    //    The webhook IS the notification from PortOne that the payment reached a terminal state.
-    //    Trusting it prevents silent activation failures when the API re-verification times out.
-    if (paymentStatus !== "PAID") {
-      const payloadStatus = eventData?.status
-        ?? eventData?.paymentStatus
-        ?? eventData?.payment?.status
-        ?? null;
-      if (payloadStatus === "PAID" || payloadStatus === "paid") {
-        paymentStatus = "PAID";
-      }
-    }
-
-    // 3. If no API secret is configured, trust the webhook payload unconditionally.
-    if (!PORTONE_API_SECRET) {
-      paymentStatus = "PAID";
-    }
-
     const isPaid = paymentStatus === "PAID";
 
-    if (isPaid && SUPABASE_URL && SERVICE_ROLE_KEY) {
-      // Update any pending orders
-      await fetch(`${SUPABASE_URL}/rest/v1/orders?portone_payment_id=eq.${encodeURIComponent(paymentId)}&status=eq.pending`, {
-        method: "PATCH",
-        headers: adminHeaders(),
-        body: JSON.stringify({ status: "paid" }),
-      });
+    if (isPaid && verifiedAmount !== null && SUPABASE_URL && SERVICE_ROLE_KEY) {
+      // Update only an order whose stored total matches the verified payment amount.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 2000));
+        try {
+          const orderRes = await fetch(`${SUPABASE_URL}/rest/v1/orders?portone_payment_id=eq.${encodeURIComponent(paymentId)}&status=eq.pending&total_amount=eq.${encodeURIComponent(String(verifiedAmount))}`, {
+            method: "PATCH",
+            headers: { ...adminHeaders(), "Prefer": "return=representation" },
+            body: JSON.stringify({ status: "paid" }),
+          });
+          if (orderRes.ok) {
+            const rows = await orderRes.json().catch(() => []);
+            if (Array.isArray(rows) && rows.length > 0) break;
+          } else {
+            console.error("webhook: order PATCH failed", orderRes.status, await orderRes.text());
+          }
+        } catch (e) {
+          console.error("webhook: order PATCH error", e.message);
+        }
+      }
 
       await activateSubscription(paymentId);
     }
 
-    return new Response(JSON.stringify({ received: true, paymentId, isPaid }), {
+    return new Response(JSON.stringify({ received: true, paymentId, isPaid, paymentStatus, verifiedAmount, portoneHttpStatus, portoneError, secretConfigured: PORTONE_API_SECRET.length > 0 }), {
       status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (e) {

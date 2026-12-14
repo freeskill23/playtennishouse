@@ -11,11 +11,15 @@
     },
     "charge-subscription": {
       "hasChanged": false,
-      "hash": "13ff60586f45f646bc1679b1073f0b221fa78be836d2e492b075aab7a4870b73"
+      "hash": "07e1b3851e5a9d40f1e3c200faf7eea94cebef2df17065b137c9efc49567e008"
     },
     "confirm-subscription-payment": {
       "hasChanged": false,
-      "hash": "4841f3ce6001e38e472a5114791ef9ff1d74e0cf897bb8ad12405f2a6de48f6b"
+      "hash": "e7119cfd54de84b43b84e1768709d2b6ecfb2d5710e84cbd09cd58baa1629058"
+    },
+    "diag-portone-secret": {
+      "hasChanged": false,
+      "hash": "961a12059bd8c6c9afad9546323608d89dec77eafabcb7d2babc1811f021e491"
     },
     "fetch-product-info": {
       "hasChanged": false,
@@ -23,11 +27,11 @@
     },
     "portone-webhook": {
       "hasChanged": false,
-      "hash": "c96dd37fa2dfe87f0c7f5b7349a5eb3be03b900f4c0cc248fcbf59ec70a7f6e8"
+      "hash": "fb35415df8cb6a4b8a890458d6e735d78e522fc1d26a3935cc86b93c4b1497ff"
     },
     "verify-payment": {
       "hasChanged": false,
-      "hash": "4a325196c4fb7e81a36c391fe5b5154e2322f52bdfeb1da0ad38c144f2bc759f"
+      "hash": "7da0694ba5c7ef87e657c2981d390968c5faeeafb5cbf7cbe1759ed65eaa6eb4"
     }
   }
 }

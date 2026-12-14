@@ -5,9 +5,22 @@ const corsHeaders = {
 };
 
 const PORTONE_API_SECRET = Deno.env.get("PORTONE_API_SECRET") ?? "";
-const PORTONE_STORE_ID = Deno.env.get("VITE_PORTONE_STORE_ID") ?? Deno.env.get("PORTONE_STORE_ID") ?? "";
+const PORTONE_STORE_ID = Deno.env.get("VITE_PORTONE_STORE_ID") ?? Deno.env.get("PORTONE_STORE_ID") ?? "store-11f4c1d7-6284-4f3a-85ba-eaef0cd6d858";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+
+async function portoneAccessToken(): Promise<string> {
+  const response = await fetch("https://api.portone.io/login/api-secret", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ apiSecret: PORTONE_API_SECRET }),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || typeof body?.accessToken !== "string") {
+    throw new Error(`PortOne 인증 실패 (${response.status})`);
+  }
+  return body.accessToken;
+}
 
 interface ChargeRequest {
   userId: string;
@@ -39,11 +52,12 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    const chargeRes = await fetch(`https://api.portone.io/v2/payments/${encodeURIComponent(paymentId)}/instant`, {
+    const portoneAccessTokenValue = await portoneAccessToken();
+    const chargeRes = await fetch(`https://api.portone.io/payments/${encodeURIComponent(paymentId)}/instant`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Authorization": `PortOne ${PORTONE_API_SECRET}`,
+        "Authorization": `Bearer ${portoneAccessTokenValue}`,
       },
       body: JSON.stringify({
         storeId: PORTONE_STORE_ID,
