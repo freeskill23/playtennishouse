@@ -2,11 +2,11 @@ import { useState, useEffect } from 'react';
 import {
   ArrowLeft, Check, MapPin, User, Phone, Home, CreditCard, AlertCircle, Truck, Loader2, Package, Receipt,
 } from 'lucide-react';
-import { CartItemWithProduct, Address, Setting, Product, SelectedOption, TrialApplication } from '../lib/types';
+import { CartItemWithProduct, Address, Setting, Product, SelectedOption, TrialApplication, ShopChannel } from '../lib/types';
 import { formatKRW, formatPhoneNumber } from '../lib/format';
-import { clearCart, createOrder, getSettingValue, updateOrderStatus, getMyPendingCardOrders, confirmOrderPayment } from '../lib/data';
+import { clearCart, createOrder, getSettingValue, updateOrderStatus, cancelStalePendingOrder } from '../lib/data';
 import { requestProductPayment, generatePaymentId, isPaymentConfigured } from '../lib/payment';
-import { supabase } from '../lib/supabase';
+import { supabase, supabaseUrl, supabaseAnonKey } from '../lib/supabase';
 import AddressSearchButton from './AddressSearchButton';
 
 interface Props {
@@ -15,6 +15,7 @@ interface Props {
   addresses: Address[];
   userId: string;
   settings: Setting[];
+  channel: ShopChannel;
   onBack: () => void;
   onComplete: () => void;
 }
@@ -30,9 +31,10 @@ function isValidPhoneNumber(phone: string): boolean {
   return /^(?:02-\d{3,4}-\d{4}|0(?:1[016789]|[3-6]\d|70)-\d{3,4}-\d{4})$/.test(phone);
 }
 
-export default function Checkout({ cartItems, buyNowItem, addresses, userId, settings, onBack, onComplete }: Props) {
+export default function Checkout({ cartItems, buyNowItem, addresses, userId, settings, channel = 'member', onBack, onComplete }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [manualOrder, setManualOrder] = useState<{ id: string; totalAmount: number } | null>(null);
   const [selectedAddrId, setSelectedAddrId] = useState<string | null>(
     addresses.find((a) => a.is_default)?.id ?? null,
   );
@@ -52,30 +54,6 @@ export default function Checkout({ cartItems, buyNowItem, addresses, userId, set
   const [approvedTrials, setApprovedTrials] = useState<TrialApplication[]>([]);
   const [selectedTrialId, setSelectedTrialId] = useState<string | null>(null);
   const [combinedShipping, setCombinedShipping] = useState(false);
-  const [recovering, setRecovering] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const pending = await getMyPendingCardOrders();
-      if (pending.length === 0 || cancelled) return;
-      setRecovering(true);
-      const latest = pending[0];
-      for (let attempt = 0; attempt < 5; attempt++) {
-        if (cancelled) return;
-        if (attempt > 0) await new Promise((r) => setTimeout(r, Math.min(3000 * attempt, 12000)));
-        const result = await confirmOrderPayment(latest.id, latest.portone_payment_id);
-        if (result.ok) {
-          await clearCart(userId);
-          onComplete();
-          return;
-        }
-      }
-      setRecovering(false);
-    })();
-    return () => { cancelled = true; };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
   useEffect(() => {
     async function fetchApprovedTrials() {
       if (!supabase) return;
@@ -91,13 +69,16 @@ export default function Checkout({ cartItems, buyNowItem, addresses, userId, set
   }, [userId]);
 
   const isBuyNow = !!buyNowItem;
+  // B2B몰에서는 B2B 판매가(b2b_price) 기준으로 계산
+  const priceOf = (product: Product | null | undefined) =>
+    product ? (channel === 'b2b' ? (product.b2b_price ?? product.club_price) : product.club_price) : 0;
   const checkoutItems: CartItemWithProduct[] = isBuyNow && buyNowItem
-    ? [{ id: 'buynow', user_id: userId, product_id: buyNowItem.product.id, quantity: buyNowItem.quantity, selected_options: buyNowItem.selected_options ?? null, created_at: '', product: buyNowItem.product }]
+    ? [{ id: 'buynow', user_id: userId, product_id: buyNowItem.product.id, quantity: buyNowItem.quantity, selected_options: buyNowItem.selected_options ?? null, channel, created_at: '', product: buyNowItem.product }]
     : cartItems;
 
   const totalAmount = checkoutItems.reduce(
     (sum, item) => {
-      const base = item.product?.club_price ?? 0;
+      const base = priceOf(item.product);
       const optionAdd = (item.selected_options ?? []).reduce((s, o) => s + (o.price_addition ?? 0), 0);
       return sum + (base + optionAdd) * item.quantity;
     },
@@ -186,7 +167,7 @@ export default function Checkout({ cartItems, buyNowItem, addresses, userId, set
         const order = await createOrder(
           userId,
           checkoutItems,
-          { ...shippingData, payment_method: 'card', portone_payment_id: paymentId, combined_shipping: combinedShipping, trial_application_id: combinedShipping ? selectedTrialId : null },
+          { ...shippingData, payment_method: 'card', portone_payment_id: paymentId, combined_shipping: combinedShipping, trial_application_id: combinedShipping ? selectedTrialId : null, channel },
           0,
           true,
           shippingFee,
@@ -209,27 +190,31 @@ export default function Checkout({ cartItems, buyNowItem, addresses, userId, set
         });
 
         if (response && response.code) {
+          // Payment failed or user closed the popup — cancel the pending order so it doesn't linger
+          await cancelStalePendingOrder(order.id);
           setError(response.message || '결제에 실패했습니다.');
           return;
         }
 
         if (!response) {
+          // No payment response (user closed popup, network error) — cancel the pending order
+          await cancelStalePendingOrder(order.id);
           setError('결제가 완료되지 않았습니다.');
           return;
         }
 
-        const verifyUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verify-payment`;
+        const verifyUrl = `${supabaseUrl}/functions/v1/verify-payment`;
         let verified = false;
         let verifyError: string | null = null;
-        for (let attempt = 0; attempt < 5; attempt++) {
-          if (attempt > 0) await new Promise((r) => setTimeout(r, Math.min(3000 * attempt, 12000)));
+        for (let attempt = 0; attempt < 8; attempt++) {
+          if (attempt > 0) await new Promise((r) => setTimeout(r, Math.min(3000 * attempt, 15000)));
           try {
             const verifyRes = await fetch(verifyUrl, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${(await supabase.auth.getSession()).data.session?.access_token ?? ''}`,
-                apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+                apikey: supabaseAnonKey,
               },
               body: JSON.stringify({ paymentId, orderId: order.id }),
             });
@@ -242,11 +227,12 @@ export default function Checkout({ cartItems, buyNowItem, addresses, userId, set
         }
         if (verified) {
           await updateOrderStatus(order.id, 'paid');
-          await clearCart(userId);
+          await clearCart(userId, channel);
           onComplete();
           return;
         }
-        setError(verifyError || '결제 확인에 실패했습니다. 관리자에게 문의해 주세요.');
+        // 결제창 성공만으로는 주문을 완료하지 않고 서버 검증 결과를 기다린다.
+        setError(verifyError || '카드 결제는 완료되었지만 주문 확인이 지연되고 있습니다. 잠시 후 다시 확인해 주세요.');
         return;
       } else {
         const order = await createOrder(userId, checkoutItems, {
@@ -254,13 +240,19 @@ export default function Checkout({ cartItems, buyNowItem, addresses, userId, set
           payment_method: paymentMethod,
           combined_shipping: combinedShipping,
           trial_application_id: combinedShipping ? selectedTrialId : null,
+          channel,
           cash_receipt_requested: paymentMethod === 'manual' && cashReceipt.requested,
           cash_receipt_type: paymentMethod === 'manual' && cashReceipt.requested ? cashReceipt.type : null,
           cash_receipt_number: paymentMethod === 'manual' && cashReceipt.requested ? cashReceipt.number : null,
         }, 0, isBuyNow, shippingFee);
         if (order) {
-          if (paymentMethod === 'card') await updateOrderStatus(order.id, 'paid');
-          onComplete();
+          if (paymentMethod === 'card') {
+            await updateOrderStatus(order.id, 'paid');
+            await clearCart(userId, channel);
+            onComplete();
+          } else {
+            setManualOrder({ id: order.id, totalAmount: order.total_amount });
+          }
         } else {
           setError('주문 생성에 실패했습니다.');
         }
@@ -270,6 +262,58 @@ export default function Checkout({ cartItems, buyNowItem, addresses, userId, set
     } finally {
       setBusy(false);
     }
+  }
+
+  const bankName = getSettingValue(settings, 'bank_transfer_bank');
+  const bankAccount = getSettingValue(settings, 'bank_transfer_account');
+  const bankHolder = getSettingValue(settings, 'bank_transfer_holder');
+
+  if (manualOrder) {
+    return (
+      <div className="mx-auto max-w-lg space-y-5">
+        <div className="card-surface p-6">
+          <div className="mb-4 flex items-center gap-2 font-gothic text-xl font-bold text-slate-800">
+            <Check className="h-5 w-5 text-green-500" /> 주문 신청 완료
+          </div>
+          <p className="text-sm text-slate-600">
+            주문이 접수되었습니다. 아래 계좌로 입금해 주시면 확인 후 결제 완료 처리됩니다.
+          </p>
+
+          <div className="mt-4 rounded-lg border border-gold/40 bg-gold/5 p-4">
+            <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-gold">
+              <AlertCircle className="h-4 w-4" /> 무통장입금 안내
+            </div>
+            <div className="rounded-lg border border-gold/30 bg-white p-4">
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-slate-500">입금 은행</span>
+                <span className="font-medium text-slate-800">{bankName ?? '—'}</span>
+              </div>
+              <div className="mt-2 flex items-center justify-between">
+                <span className="text-xs text-slate-500">계좌번호</span>
+                <span className="font-mono text-sm font-medium text-slate-800">{bankAccount ?? '—'}</span>
+              </div>
+              <div className="mt-2 flex items-center justify-between">
+                <span className="text-xs text-slate-500">예금주</span>
+                <span className="font-medium text-slate-800">{bankHolder ?? '—'}</span>
+              </div>
+              <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
+                <span className="text-xs text-slate-500">입금 금액</span>
+                <span className="font-gothic text-lg font-bold text-cyan">{formatKRW(manualOrder.totalAmount)}</span>
+              </div>
+            </div>
+            <p className="mt-3 text-xs text-slate-500">
+              주문 번호 <span className="font-mono font-medium text-slate-700">{manualOrder.id.slice(0, 8)}</span> 을 입금자명과 함께 메모해 주세요. 관리자가 입금 확인 후 자동으로 결제 완료 처리합니다.
+            </p>
+          </div>
+
+          <div className="mt-5 flex gap-3">
+            <button onClick={onComplete} className="btn-primary flex-1">
+              <Check className="h-4 w-4" /> 마이페이지로 이동
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (checkoutItems.length === 0) {
@@ -292,12 +336,6 @@ export default function Checkout({ cartItems, buyNowItem, addresses, userId, set
       </button>
 
       <h1 className="font-gothic text-2xl font-bold text-slate-800">주문/결제</h1>
-
-      {recovering && (
-        <div className="flex items-center gap-2 rounded-lg border border-cyan/30 bg-cyan/5 px-4 py-3 text-sm text-cyan">
-          <Loader2 className="h-4 w-4 animate-spin" /> 이전 카드 결제 확인 중입니다. 잠시만 기다려주세요...
-        </div>
-      )}
 
       <form onSubmit={handleSubmit} className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
@@ -541,11 +579,25 @@ export default function Checkout({ cartItems, buyNowItem, addresses, userId, set
             )}
             {paymentMethod === 'manual' && (
               <div className="mt-3 space-y-3">
-                <div className="flex items-start gap-2 rounded-lg bg-slate-50 p-3 text-xs text-slate-500">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-gold" />
-                  <span>
-                    무통장입금으로 주문 후 관리자가 입금 확인 후 결제 완료 처리합니다.
-                  </span>
+                <div className="rounded-lg border border-gold/30 bg-gold/5 p-3">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-gold">
+                    <AlertCircle className="h-4 w-4" /> 입금 계좌 안내
+                  </div>
+                  <div className="space-y-1 text-sm">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs text-slate-500">은행</span>
+                      <span className="font-medium text-slate-800">{bankName ?? '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs text-slate-500">계좌번호</span>
+                      <span className="font-mono font-medium text-slate-800">{bankAccount ?? '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs text-slate-500">예금주</span>
+                      <span className="font-medium text-slate-800">{bankHolder ?? '—'}</span>
+                    </div>
+                  </div>
+                  <p className="mt-2 text-xs text-slate-500">주문 신청 후 위 계좌로 입금해 주세요. 관리자 확인 후 결제 완료 처리됩니다.</p>
                 </div>
                 <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-slate-200 p-3 text-sm transition hover:bg-slate-50">
                   <input
@@ -606,7 +658,7 @@ export default function Checkout({ cartItems, buyNowItem, addresses, userId, set
             <div className="mt-3 space-y-2 max-h-48 overflow-y-auto">
               {checkoutItems.map((item) => {
                 const optionAdd = (item.selected_options ?? []).reduce((s, o) => s + (o.price_addition ?? 0), 0);
-                const unitPrice = (item.product?.club_price ?? 0) + optionAdd;
+                const unitPrice = priceOf(item.product) + optionAdd;
                 return (
                 <div key={item.id} className="space-y-0.5">
                   <div className="flex items-center justify-between text-sm">

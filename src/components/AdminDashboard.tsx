@@ -8,9 +8,9 @@ import {
   Power, ShieldCheck, Building2, Receipt,
 } from 'lucide-react';
 import {
-  Profile, Product, ProductOption, Category, Order, OrderItem, Post, SubscriptionPlan, OrderStatus, Setting, Inquiry, Review, TrialApplication, TrialStatus, CafeMembership, SpecialMemberStatus,
+  Profile, Product, ProductOption, Category, Order, OrderItem, Post, SubscriptionPlan, OrderStatus, Setting, Inquiry, Review, TrialApplication, TrialStatus, CafeMembership, SpecialMemberStatus, B2BApplication,
 } from '../lib/types';
-import { formatKRW, formatDate, formatDateTime, calcDiscountRate, formatPhoneNumber, getRemainingDays } from '../lib/format';
+import { formatKRW, formatDate, formatDateTime, calcDiscountRate, formatPhoneNumber, getRemainingDays, formatKCPTransactionDate } from '../lib/format';
 import {
   createProduct, updateProduct, deleteProduct,
   createCategory, updateCategory, deleteCategory,
@@ -24,12 +24,16 @@ import {
   createAdminReview, deleteAdminReview,
   approveTrialApplication, rejectTrialApplication, shipTrialApplication, completeTrialApplication, deleteTrialApplication,
   fetchPendingBankTransfers, confirmBankTransferPayment, rejectBankTransferPayment,
+  fetchCardSubscriptionPayments,
   fetchVisitorLogs, analyzeVisitorLogs,
+  reviewB2BApplication, createB2BLicenseUrl, revokeB2BAccess,
 } from '../lib/adminData';
 import ImageUpload from './ImageUpload';
+import AdminBoard from './AdminBoard';
 import RichTextEditor from './RichTextEditor';
+import { DEFAULT_SHIPPING_POLICY_HTML } from './ShippingPolicy';
 
-type Tab = 'overview' | 'products' | 'orders' | 'members' | 'posts' | 'plans' | 'inquiries' | 'reviews' | 'trials' | 'bank_transfers' | 'analytics';
+type Tab = 'overview' | 'products' | 'b2b_products' | 'b2b_applications' | 'orders' | 'members' | 'posts' | 'admin_board' | 'plans' | 'inquiries' | 'reviews' | 'trials' | 'bank_transfers' | 'analytics';
 type OrderSubTab = 'all' | 'pending' | 'paid' | 'shipped' | 'delivered' | 'past_delivered' | 'cancelled' | 'cancel_request';
 
 const orderSubTabs: [OrderSubTab, string, OrderStatus[]][] = [
@@ -65,12 +69,12 @@ function isNewer(iso: string | null, ts: number): boolean {
 
 interface Props {
   profile: Profile; products: Product[]; categories: Category[]; orders: Order[]; orderItems: OrderItem[];
-  profiles: Profile[]; posts: Post[]; plans: SubscriptionPlan[]; settings: Setting[]; inquiries: Inquiry[]; reviews: Review[]; trials: TrialApplication[]; refresh: () => void;
+  profiles: Profile[]; posts: Post[]; plans: SubscriptionPlan[]; settings: Setting[]; inquiries: Inquiry[]; reviews: Review[]; trials: TrialApplication[]; b2bApplications: B2BApplication[]; refresh: () => void;
 }
 
 interface OptionFormRow { name: string; values: { label: string; price_addition: string }[]; }
-interface ProductForm { name: string; category_ids: string[]; original_price: string; club_price: string; description: string; image_url: string; sub_images: string[]; detail_images: string[]; detail_link: string; sku: string; stock: string; is_active: boolean; is_trial_available: boolean; sort_order: string; options: OptionFormRow[]; youtube_urls: string[]; use_default_shipping: boolean; shipping_fee: string; shipping_type: string; }
-const emptyProductForm: ProductForm = { name: '', category_ids: [], original_price: '', club_price: '', description: '', image_url: '', sub_images: [], detail_images: [], detail_link: '', sku: '', stock: '100', is_active: true, is_trial_available: false, sort_order: '0', options: [], youtube_urls: [], use_default_shipping: true, shipping_fee: '', shipping_type: 'default' }; 
+interface ProductForm { name: string; category_ids: string[]; original_price: string; club_price: string; b2b_price: string; description: string; image_url: string; b2b_image_url: string; sub_images: string[]; detail_images: string[]; detail_link: string; sku: string; stock: string; is_active: boolean; is_b2b_active: boolean; is_trial_available: boolean; sort_order: string; options: OptionFormRow[]; youtube_urls: string[]; use_default_shipping: boolean; shipping_fee: string; shipping_type: string; }
+const emptyProductForm: ProductForm = { name: '', category_ids: [], original_price: '', club_price: '', b2b_price: '', description: '', image_url: '', b2b_image_url: '', sub_images: [], detail_images: [], detail_link: '', sku: '', stock: '100', is_active: true, is_b2b_active: false, is_trial_available: false, sort_order: '0', options: [], youtube_urls: [], use_default_shipping: true, shipping_fee: '', shipping_type: 'default' }; 
 
 interface PostForm { title: string; content: string; excerpt: string; category: string; visibility: 'public' | 'members'; is_pinned: boolean; }
 const emptyPostForm: PostForm = { title: '', content: '', excerpt: '', category: '', visibility: 'public', is_pinned: false };
@@ -100,6 +104,12 @@ const subStatusConfig: Record<string, { label: string; cls: string }> = {
   expired: { label: '만료', cls: 'border-slate-600 text-slate-500' },
 };
 
+const b2bAppStatusConfig: Record<string, { label: string; cls: string }> = {
+  pending: { label: '승인 대기', cls: 'border-gold/40 text-gold-light bg-gold/5' },
+  approved: { label: '승인 완료', cls: 'border-green-500/40 text-green-400 bg-green-500/5' },
+  rejected: { label: '반려', cls: 'border-red-500/40 text-red-400 bg-red-500/5' },
+};
+
 const IconBtn = ({ onClick, title, icon: Icon, hover }: any) => (
   <button onClick={onClick} title={title}
     className={`grid h-7 w-7 place-items-center rounded-md border border-navy-700 text-slate-400 ${hover}`}>
@@ -125,20 +135,19 @@ const ShippingField = ({ label, value, onSave, type = 'text', hint }: { label: s
   );
 };
 
-export default function AdminDashboard({ profile, products, categories, orders, orderItems, profiles, posts, plans, settings, inquiries, reviews, trials, refresh }: Props) {
-  const initialTab = (() => {
-    const h = window.location.hash.replace('#admin', '').replace('/', '');
-    const valid: Tab[] = ['overview', 'products', 'orders', 'members', 'posts', 'plans', 'inquiries', 'reviews', 'trials', 'analytics'];
+export default function AdminDashboard({ profile, products, categories, orders, orderItems, profiles, posts, plans, settings, inquiries, reviews, trials, b2bApplications, refresh }: Props) {
+  const parseAdminTab = (): Tab => {
+    const h = window.location.hash.replace('#admin', '').replace(/^\//, '').split('/')[0];
+    const valid: Tab[] = ['overview', 'products', 'b2b_products', 'b2b_applications', 'orders', 'members', 'posts', 'admin_board', 'plans', 'inquiries', 'reviews', 'trials', 'bank_transfers', 'analytics'];
     return (valid as string[]).includes(h) ? (h as Tab) : 'overview';
-  })();
+  };
+  const initialTab = parseAdminTab();
   const [tab, setTab] = useState<Tab>(initialTab);
   const [orderSubTab, setOrderSubTab] = useState<OrderSubTab>('paid');
 
   useEffect(() => {
     const onPopState = () => {
-      const h = window.location.hash.replace('#admin', '').replace('/', '');
-      const valid: Tab[] = ['overview', 'products', 'orders', 'members', 'posts', 'plans', 'inquiries', 'reviews', 'trials', 'analytics'];
-      setTab((valid as string[]).includes(h) ? (h as Tab) : 'overview');
+      setTab(parseAdminTab());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -155,6 +164,7 @@ export default function AdminDashboard({ profile, products, categories, orders, 
   const [pf, setPf] = useState<ProductForm>(emptyProductForm);
   const [productSearch, setProductSearch] = useState('');
   const [productSelectedIds, setProductSelectedIds] = useState<Set<string>>(new Set());
+  const [formChannel, setFormChannel] = useState<'member' | 'b2b' | 'both'>('member');
 
 
   const [newCat, setNewCat] = useState('');
@@ -176,7 +186,7 @@ export default function AdminDashboard({ profile, products, categories, orders, 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [orderSelectedIds, setOrderSelectedIds] = useState<Set<string>>(new Set());
   const [batchPlanId, setBatchPlanId] = useState('');
-  const [memberFilter, setMemberFilter] = useState<'all' | 'special_requested' | 'special_approved'>('all');
+  const [memberFilter, setMemberFilter] = useState<'all' | 'special_requested' | 'special_approved' | 'b2b' | 'b2b_requested' | 'b2b_approved'>('all');
   const [memberSearch, setMemberSearch] = useState('');
   const [pwModalId, setPwModalId] = useState<string | null>(null);
   const [pwValue, setPwValue] = useState('');
@@ -203,6 +213,8 @@ export default function AdminDashboard({ profile, products, categories, orders, 
   const [showTodayMembersModal, setShowTodayMembersModal] = useState(false);
   const [memberGroupModal, setMemberGroupModal] = useState<{ title: string; members: Profile[] } | null>(null);
   const [pendingTransfers, setPendingTransfers] = useState<any[]>([]);
+  const [cardPayments, setCardPayments] = useState<any[]>([]);
+  const [cardPaymentsLoading, setCardPaymentsLoading] = useState(false);
   const [transferLoading, setTransferLoading] = useState(false);
   const [bankNameVal, setBankNameVal] = useState('');
   const [bankAccountVal, setBankAccountVal] = useState('');
@@ -210,6 +222,9 @@ export default function AdminDashboard({ profile, products, categories, orders, 
   const [analyticsDays, setAnalyticsDays] = useState(7);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsData, setAnalyticsData] = useState<ReturnType<typeof analyzeVisitorLogs> | null>(null);
+  const [policyDraft, setPolicyDraft] = useState<string | null>(null);
+  const [policySaving, setPolicySaving] = useState(false);
+  const [policySaved, setPolicySaved] = useState(false);
   const [lastSeen, setLastSeenState] = useState<Record<string, number>>(() => {
     const m: Record<string, number> = {};
     NEW_TABS.forEach(t => { m[t] = getLastSeen(t); });
@@ -230,9 +245,44 @@ export default function AdminDashboard({ profile, products, categories, orders, 
   }, [settings]);
 
   useEffect(() => {
+    if (policyDraft === null) return;
+    const saved = getSettingValue(settings, 'shipping_policy_html') ?? '';
+    if (saved.trim() !== policyDraft.trim()) setPolicyDraft(saved);
+  }, [settings]);
+
+  const handleSavePolicy = async () => {
+    if (policyDraft === null || policySaving) return;
+    setPolicySaving(true);
+    await updateSetting('shipping_policy_html', policyDraft);
+    setPolicySaving(false);
+    setPolicySaved(true);
+    refresh();
+    setTimeout(() => setPolicySaved(false), 3000);
+  };
+
+  const handleResetPolicy = async () => {
+    if (policySaving) return;
+    setPolicySaving(true);
+    await updateSetting('shipping_policy_html', '');
+    setPolicySaving(false);
+    setPolicyDraft(null);
+    refresh();
+  };
+  useEffect(() => {
     if (tab === 'bank_transfers') loadPendingTransfers();
   }, [tab]);
   useEffect(() => { loadPendingTransfers(); }, []);
+
+  async function loadCardPayments() {
+    setCardPaymentsLoading(true);
+    try {
+      const data = await fetchCardSubscriptionPayments();
+      setCardPayments(data as any[]);
+    } finally { setCardPaymentsLoading(false); }
+  }
+  useEffect(() => {
+    if (tab === 'bank_transfers') loadCardPayments();
+  }, [tab]);
 
   useEffect(() => {
     if (tab === 'analytics') loadAnalytics();
@@ -246,6 +296,11 @@ export default function AdminDashboard({ profile, products, categories, orders, 
     totalOrders: orders.length,
     confirmedRevenue: orders.filter(o => ['paid', 'preparing', 'shipped', 'delivered'].includes(o.status)).reduce((s, o) => s + o.total_amount, 0),
   }), [profiles, orders]);
+
+  const pendingApprovals = useMemo(() => ({
+    special: profiles.filter(p => p.special_member_status === 'requested').length,
+    b2b: profiles.filter(p => p.b2b_status === 'requested').length + b2bApplications.filter(a => a.status === 'pending').length,
+  }), [profiles, b2bApplications]);
 
   const todayStats = useMemo(() => {
     const now = new Date();
@@ -343,13 +398,17 @@ export default function AdminDashboard({ profile, products, categories, orders, 
     });
   }, [products, productSearch, categories]);
 
+  const memberProducts = useMemo(() => filteredProducts.filter(p => (p.channel ?? 'both') !== 'b2b'), [filteredProducts]);
+  const b2bProducts = useMemo(() => filteredProducts.filter(p => (p.channel ?? 'both') !== 'member' && (p.is_b2b_active ?? false)), [filteredProducts]);
+
   // ── Product ──
-  function openCreateProduct() { setEditProduct(null); setPf(emptyProductForm); setShowProductForm(true); }
+  function openCreateProduct(channel: 'member' | 'b2b') { setEditProduct(null); setFormChannel(channel); setPf({ ...emptyProductForm, is_b2b_active: channel === 'b2b' }); setShowProductForm(true); }
   function openEditProduct(p: Product) {
     setEditProduct(p);
+    setFormChannel((p.channel as 'member' | 'b2b' | 'both') ?? 'both');
     const catIds = p.category_ids && p.category_ids.length > 0 ? p.category_ids : (p.category_id ? [p.category_id] : []);
     const opts: OptionFormRow[] = (p.options ?? []).map(o => ({ name: o.name, values: o.values.map(v => ({ label: v.label, price_addition: String(v.price_addition) })) }));
-    setPf({ name: p.name, category_ids: catIds, original_price: String(p.original_price), club_price: String(p.club_price), description: p.description ?? '', image_url: p.image_url ?? '', sub_images: p.sub_images ?? [], detail_images: p.detail_images ?? [], detail_link: p.detail_link ?? '', sku: p.sku ?? '', stock: String(p.stock), is_active: p.is_active, is_trial_available: p.is_trial_available ?? false, sort_order: String(p.sort_order), options: opts, youtube_urls: p.youtube_urls ?? [], use_default_shipping: p.use_default_shipping ?? true, shipping_fee: p.shipping_fee != null ? String(p.shipping_fee) : '', shipping_type: p.shipping_type ?? 'default' });
+    setPf({ name: p.name, category_ids: catIds, original_price: String(p.original_price), club_price: String(p.club_price), b2b_price: p.b2b_price != null ? String(p.b2b_price) : '', description: p.description ?? '', image_url: p.image_url ?? '', b2b_image_url: p.b2b_image_url ?? '', sub_images: p.sub_images ?? [], detail_images: p.detail_images ?? [], detail_link: p.detail_link ?? '', sku: p.sku ?? '', stock: String(p.stock), is_active: p.is_active, is_b2b_active: p.is_b2b_active ?? false, is_trial_available: p.is_trial_available ?? false, sort_order: String(p.sort_order), options: opts, youtube_urls: p.youtube_urls ?? [], use_default_shipping: p.use_default_shipping ?? true, shipping_fee: p.shipping_fee != null ? String(p.shipping_fee) : '', shipping_type: p.shipping_type ?? 'default' });
     setShowProductForm(true);
   }
   function toggleProductCategory(catId: string) {
@@ -399,11 +458,15 @@ export default function AdminDashboard({ profile, products, categories, orders, 
       const cleanYt = pf.youtube_urls.filter(u => u.trim());
       const ytVal = cleanYt.length > 0 ? cleanYt : null;
       const shipFee = pf.use_default_shipping ? null : (Number(pf.shipping_fee) || 0);
+      const channelVal: 'member' | 'b2b' | 'both' = formChannel === 'both' ? (pf.is_b2b_active ? 'both' : 'member') : formChannel;
       const common = {
         name: pf.name.trim(), category: primaryCat?.name ?? '', category_id: primaryCat?.id ?? null,
         category_ids: catIdsVal,
         original_price: Number(pf.original_price) || 0, club_price: Number(pf.club_price) || 0,
-        image_url: pf.image_url.trim() || null, sub_images: subVal, detail_images: detailVal, sku: pf.sku.trim() || null,
+        b2b_price: pf.b2b_price.trim() ? Number(pf.b2b_price) : null,
+        image_url: pf.image_url.trim() || null,
+        b2b_image_url: pf.b2b_image_url.trim() || null,
+        sub_images: subVal, detail_images: detailVal, sku: pf.sku.trim() || null,
         stock: Number(pf.stock) || 0, sort_order: Number(pf.sort_order) || 0,
         detail_link: pf.detail_link.trim() || null,
         options: cleanOptions,
@@ -411,9 +474,10 @@ export default function AdminDashboard({ profile, products, categories, orders, 
         use_default_shipping: pf.use_default_shipping,
         shipping_fee: shipFee,
         shipping_type: pf.shipping_type,
+        channel: channelVal,
       };
-      if (editProduct) await updateProduct(editProduct.id, { ...common, description: pf.description.trim() || null, is_active: pf.is_active, is_trial_available: pf.is_trial_available });
-      else await createProduct({ ...common, description: pf.description.trim() || undefined, is_trial_available: pf.is_trial_available });
+      if (editProduct) await updateProduct(editProduct.id, { ...common, description: pf.description.trim() || null, is_active: pf.is_active, is_b2b_active: channelVal !== 'member', is_trial_available: pf.is_trial_available });
+      else await createProduct({ ...common, description: pf.description.trim() || undefined, is_b2b_active: channelVal !== 'member', is_trial_available: pf.is_trial_available });
       setShowProductForm(false); refresh();
     } finally { setBusy(false); }
   }
@@ -425,9 +489,9 @@ export default function AdminDashboard({ profile, products, categories, orders, 
     await createProduct({
       name: `${p.name} (복사)`, category: primaryCat?.name ?? '', category_id: primaryCat?.id ?? null,
       category_ids: catIds.length > 0 ? catIds : null,
-      original_price: p.original_price, club_price: p.club_price,
-      description: p.description ?? undefined,
-      image_url: p.image_url, sub_images: p.sub_images ?? undefined, detail_images: p.detail_images ?? undefined,
+      original_price: p.original_price, club_price: p.club_price, b2b_price: p.b2b_price ?? undefined,
+      channel: p.channel,
+      image_url: p.image_url, b2b_image_url: p.b2b_image_url ?? undefined, sub_images: p.sub_images ?? undefined, detail_images: p.detail_images ?? undefined,
       sku: p.sku ?? undefined, stock: p.stock, sort_order: products.length,
       detail_link: p.detail_link ?? undefined,
       options: p.options ?? null,
@@ -435,11 +499,35 @@ export default function AdminDashboard({ profile, products, categories, orders, 
       use_default_shipping: p.use_default_shipping ?? true,
       shipping_fee: p.shipping_fee ?? null,
       shipping_type: p.shipping_type ?? 'default',
+      is_b2b_active: p.is_b2b_active ?? false,
       is_trial_available: p.is_trial_available ?? false,
     });
     refresh();
   }
   async function handleToggleActive(p: Product) { await updateProduct(p.id, { is_active: !p.is_active }); refresh(); }
+  async function handleToggleB2BActive(p: Product) { await updateProduct(p.id, { is_b2b_active: !(p.is_b2b_active ?? false) }); refresh(); }
+  async function handleViewLicense(path: string) {
+    const url = await createB2BLicenseUrl(path);
+    if (url) window.open(url, '_blank');
+    else alert('사업자등록증을 불러올 수 없습니다.');
+  }
+  async function handleReviewB2BApplication(appId: string, userId: string, status: 'approved' | 'rejected', companyName: string) {
+    if (status === 'approved') {
+      if (!confirm(`'${companyName}' 사업자몰 이용을 승인하시겠습니까?`)) return;
+    } else {
+      const reason = prompt('거절 사유를 입력해 주세요 (선택):') ?? '';
+      await reviewB2BApplication(appId, userId, 'rejected', companyName, reason.trim() || undefined);
+      refresh();
+      return;
+    }
+    await reviewB2BApplication(appId, userId, 'approved', companyName);
+    refresh();
+  }
+  async function handleRevokeB2B(userId: string, companyName: string) {
+    if (!confirm(`'${companyName}' 의 사업자몰 이용 권한을 해제하시겠습니까?`)) return;
+    await revokeB2BAccess(userId);
+    refresh();
+  }
   async function handleBatchTrialToggle(enable: boolean) {
     const ids = [...productSelectedIds];
     if (ids.length === 0) return;
@@ -587,10 +675,10 @@ export default function AdminDashboard({ profile, products, categories, orders, 
       const list = items.length > 0 ? items : [{ product_name: '주문 상품 정보 없음', quantity: 0, unit_price: 0 } as any];
       const bg = orderIdx % 2 === 0 ? ' style="background:#ffffff"' : ' style="background:#f3f4f6"';
       return list.map(item =>
-        `<tr${bg}><td>${escapeCell(formatDateTime(o.created_at))}</td><td>${escapeCell(o.id.slice(0, 8))}</td><td>${escapeCell(o.recipient_name ?? '')}</td><td>${escapeCell(`${o.address ?? ''} ${o.address_detail ?? ''}`)}</td><td style="mso-number-format:'\\@'">${escapeCell(formatPhoneNumber(o.recipient_phone ?? ''))}</td><td>${escapeCell(item.product_name)}</td><td>${item.quantity}</td><td>${formatKRW(item.unit_price)}</td><td>${formatKRW(item.unit_price * item.quantity)}</td><td>${escapeCell(o.shipping_message ?? '')}</td></tr>`
+        `<tr${bg}><td>${escapeCell(formatDateTime(o.created_at))}</td><td>${escapeCell(o.id.slice(0, 8))}</td><td>${escapeCell(o.recipient_name ?? '')}</td><td>${escapeCell(profiles.find(p => p.id === o.user_id)?.full_name ?? '비회원')}</td><td>${escapeCell(`${o.address ?? ''} ${o.address_detail ?? ''}`)}</td><td style="mso-number-format:'\\@'">${escapeCell(formatPhoneNumber(o.recipient_phone ?? ''))}</td><td>${escapeCell(item.product_name)}</td><td>${item.quantity}</td><td>${formatKRW(item.unit_price)}</td><td>${formatKRW(item.unit_price * item.quantity)}</td><td>${escapeCell(o.shipping_message ?? '')}</td></tr>`
       ).join('');
     }).join('');
-    const html = `<table border="1"><thead><tr style="background:#e2e8f0;font-weight:bold"><th>날짜</th><th>주문번호</th><th>주문자명</th><th>주소</th><th>연락처</th><th>주문상품</th><th>수량</th><th>단가</th><th>금액</th><th>배송메세지</th></tr></thead><tbody>${rows}</tbody></table>`;
+    const html = `<table border="1"><thead><tr style="background:#e2e8f0;font-weight:bold"><th>날짜</th><th>주문번호</th><th>주문자명</th><th>회원명</th><th>주소</th><th>연락처</th><th>주문상품</th><th>수량</th><th>단가</th><th>금액</th><th>배송메세지</th></tr></thead><tbody>${rows}</tbody></table>`;
     const blob = new Blob([`<html><head><meta charset="UTF-8"></head><body>${html}</body></html>`], { type: 'application/vnd.ms-excel;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a'); link.href = url; link.download = `주문목록-${new Date().toISOString().slice(0, 10)}.xls`; link.click(); URL.revokeObjectURL(url);
@@ -608,6 +696,9 @@ export default function AdminDashboard({ profile, products, categories, orders, 
     let list = profiles;
     if (memberFilter === 'special_requested') list = list.filter(p => p.special_member_status === 'requested');
     if (memberFilter === 'special_approved') list = list.filter(p => p.special_member_status === 'approved');
+    if (memberFilter === 'b2b') list = list.filter(p => p.b2b_status && p.b2b_status !== 'none');
+    if (memberFilter === 'b2b_requested') list = list.filter(p => p.b2b_status === 'requested');
+    if (memberFilter === 'b2b_approved') list = list.filter(p => p.b2b_status === 'approved');
     const q = memberSearch.trim().toLowerCase();
     if (q) {
       list = list.filter(p =>
@@ -847,7 +938,7 @@ export default function AdminDashboard({ profile, products, categories, orders, 
     setReviewF(emptyReviewForm);
   }
 
-  const tabs: [Tab, string][] = [['overview', '대시보드'], ['products', '상품 관리'], ['orders', '주문 관리'], ['members', '회원 관리'], ['bank_transfers', '입금확인'], ['posts', '게시판 관리'], ['plans', '회원 등급'], ['inquiries', '1:1 문의'], ['reviews', '후기 관리'], ['trials', '체험단'], ['analytics', '로그 분석']];
+  const tabs: [Tab, string][] = [['overview', '대시보드'], ['products', '상품 관리'], ['b2b_products', 'B2B 상품관리'], ['b2b_applications', 'B2B 승인관리'], ['orders', '주문 관리'], ['members', '회원 관리'], ['bank_transfers', '입금확인'], ['posts', '게시판 관리'], ['admin_board', '관리자 게시판'], ['plans', '회원 등급'], ['inquiries', '1:1 문의'], ['reviews', '후기 관리'], ['trials', '체험단'], ['analytics', '로그 분석']];
 
   return (
     <div className="space-y-6">
@@ -875,6 +966,39 @@ export default function AdminDashboard({ profile, products, categories, orders, 
       {/* ── Overview ── */}
       {tab === 'overview' && (
         <div className="space-y-4">
+          {/* Pending approvals alert */}
+          {(pendingApprovals.special > 0 || pendingApprovals.b2b > 0) && (
+            <div className="card-surface border-amber-500/50 p-5">
+              <div className="mb-3 flex items-center gap-2 font-gothic text-base font-semibold text-slate-800"><Clock className="h-4 w-4 text-amber-600" /> 승인 대기 알림</div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {pendingApprovals.special > 0 && (
+                  <button onClick={() => setTabAndReset('members')} className="flex items-center justify-between rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-left transition hover:bg-amber-500/10">
+                    <div className="flex items-center gap-2.5">
+                      <Star className="h-4 w-4 text-amber-600" />
+                      <div>
+                        <div className="text-sm font-medium text-slate-800">특별회원 미승인 <span className="font-gothic text-base font-bold text-amber-600">{pendingApprovals.special}건</span></div>
+                        <div className="text-xs text-slate-500">회원 관리 탭에서 승인해주세요.</div>
+                      </div>
+                    </div>
+                    <span className="text-xs font-medium text-amber-600">바로가기 →</span>
+                  </button>
+                )}
+                {pendingApprovals.b2b > 0 && (
+                  <button onClick={() => setTabAndReset('b2b_applications')} className="flex items-center justify-between rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-left transition hover:bg-amber-500/10">
+                    <div className="flex items-center gap-2.5">
+                      <Building2 className="h-4 w-4 text-amber-600" />
+                      <div>
+                        <div className="text-sm font-medium text-slate-800">사업자몰 입점 미승인 <span className="font-gothic text-base font-bold text-amber-600">{pendingApprovals.b2b}건</span></div>
+                        <div className="text-xs text-slate-500">사업자 승인 탭에서 승인/반려해주세요.</div>
+                      </div>
+                    </div>
+                    <span className="text-xs font-medium text-amber-600">바로가기 →</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Today statistics */}
           <div className="card-surface p-5">
             <div className="mb-4 flex items-center gap-2 font-gothic text-base font-semibold text-slate-800">
@@ -1041,6 +1165,31 @@ export default function AdminDashboard({ profile, products, categories, orders, 
             <p className="mt-3 text-xs text-slate-500">계좌 정보를 설정하면 회원이 구독 신청 시 무통장 입금 옵션이 표시됩니다. 무통장 입금으로 신청한 회원은 입금확인 탭에서 승인해주세요.</p>
           </div>
 
+          {/* Shipping & refund policy editor */}
+          <div className="card-surface p-5">
+            <div className="mb-1 flex items-center gap-2 font-gothic text-base font-semibold text-slate-800"><Truck className="h-4 w-4 text-cyan" /> 배송 및 교환/환불 안내 편집</div>
+            <p className="mb-4 text-xs text-slate-500">쇼핑몰 하단의 '배송 및 교환/환불 안내' 페이지에 표시되는 내용입니다. 내용을 비우면 기본 안내 문구가 표시됩니다.</p>
+            {policyDraft === null ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-navy-700 bg-slate-50 px-4 py-3">
+                <span className="text-sm text-slate-600">현재 기본 안내 문구가 표시되고 있습니다.</span>
+                <button onClick={() => setPolicyDraft((getSettingValue(settings, 'shipping_policy_html') ?? '').trim() || DEFAULT_SHIPPING_POLICY_HTML)} className="btn-ghost px-3 py-1.5 text-xs">
+                  <Edit2 className="h-3.5 w-3.5" /> 편집하기
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <RichTextEditor value={policyDraft} onChange={setPolicyDraft} placeholder="배송 및 교환/환불 안내 내용을 입력하세요..." minHeight={280} />
+                <div className="flex flex-wrap items-center gap-3">
+                  <button onClick={handleSavePolicy} disabled={policySaving} className="btn-primary px-4 py-2 text-sm">
+                    {policySaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />} 저장
+                  </button>
+                  <button onClick={handleResetPolicy} disabled={policySaving} className="btn-ghost px-4 py-2 text-sm">기본 문구로 되돌리기</button>
+                  {policySaved && <span className="text-xs text-green-400">저장되었습니다. 안내 페이지에 바로 반영됩니다.</span>}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="card-surface p-5">
             <div className="mb-4 flex items-center gap-2 font-gothic text-base font-semibold text-slate-800"><ShoppingBag className="h-4 w-4 text-cyan" /> 최근 주문</div>
@@ -1049,7 +1198,7 @@ export default function AdminDashboard({ profile, products, categories, orders, 
                 const sc = orderStatusConfig[o.status] ?? fallbackOrderStatus;
                 return (
                   <div key={o.id} className="flex items-center justify-between rounded-lg border border-navy-700 bg-slate-50 px-3 py-2.5">
-                    <div><div className="text-sm font-medium text-slate-800">{o.recipient_name ?? '알 수 없음'}</div><div className="text-xs text-slate-500">{formatKRW(o.total_amount)} · {formatDate(o.created_at)}</div></div>
+                    <div><div className="text-sm font-medium text-slate-800">{o.recipient_name ?? '알 수 없음'} <span className="text-xs font-normal text-slate-500">/ 회원 {profiles.find(p => p.id === o.user_id)?.full_name ?? '비회원'}</span></div><div className="text-xs text-slate-500">{formatKRW(o.total_amount)} · {formatDate(o.created_at)}</div></div>
                     <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium ${sc.cls}`}>{o.status === 'pending' && <Clock className="h-3 w-3" />}{sc.label}</span>
                   </div>
                 );
@@ -1102,7 +1251,7 @@ export default function AdminDashboard({ profile, products, categories, orders, 
                         <div>
                           <div className="text-sm font-medium text-slate-800">{p.full_name}</div>
                           <div className="text-xs text-slate-500">{p.cafe_nickname ?? '—'} · {p.email}</div>
-                          <div className="mt-0.5 text-xs text-slate-400">연락처: {p.phone ?? '—'} · 구독시작: {formatDate(p.subscription_started_at)}</div>
+                          <div className="mt-0.5 text-xs text-slate-400">연락처: {p.phone ?? '—'} · 구독시작: {p.subscription_started_at ? formatDate(p.subscription_started_at) : '—'}</div>
                         </div>
                       </div>
                       <div className="text-right">
@@ -1195,94 +1344,7 @@ export default function AdminDashboard({ profile, products, categories, orders, 
         </div>
       )}
 
-      {/* ── Products ── */}
-      {tab === 'products' && (
-        <div className="space-y-4">
-          {/* Categories */}
-          <div className="card-surface p-4">
-            <div className="mb-3 flex items-center gap-2 font-gothic text-sm font-semibold text-slate-700"><Tag className="h-4 w-4 text-cyan" /> 카테고리 관리 <span className="text-xs font-normal text-slate-500">· 드래그하여 순서 변경</span></div>
-            <div className="flex flex-wrap items-start gap-2">
-              {categories.map((c, idx) => (
-                <div key={c.id} className="flex flex-col gap-1.5 rounded-lg border border-navy-700 p-2" draggable onDragStart={e => { e.dataTransfer.setData('text/plain', String(idx)); }} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); const from = parseInt(e.dataTransfer.getData('text/plain'), 10); if (!isNaN(from)) handleMoveCategory(from, idx); }}>
-                  {editCatId === c.id ? (
-                    <div className="flex flex-col gap-2">
-                      <div className="flex items-center gap-1">
-                        <input value={editCatName} onChange={e => setEditCatName(e.target.value)}
-                          onKeyDown={e => { if (e.key === 'Enter') handleRenameCategory(c); if (e.key === 'Escape') { setEditCatId(null); setEditCatName(''); setEditCatGrades(new Set()); } }}
-                          autoFocus className="input-field h-7 w-28 px-2 py-1 text-xs" />
-                        <button onClick={() => handleRenameCategory(c)} className="text-xs text-cyan hover:underline">저장</button>
-                        <button onClick={() => { setEditCatId(null); setEditCatName(''); setEditCatGrades(new Set()); }} className="text-slate-500 hover:text-slate-600"><XCircle className="h-3.5 w-3.5" /></button>
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {activePlans.map(pl => (
-                          <label key={pl.id} className={`cursor-pointer rounded-md border px-2 py-0.5 text-[10px] font-medium transition ${editCatGrades.has(pl.tier) ? 'border-cyan bg-cyan/10 text-cyan' : 'border-navy-700 text-slate-500 hover:text-slate-700'}`}>
-                            <input type="checkbox" checked={editCatGrades.has(pl.tier)} onChange={() => toggleEditCatGrade(pl.tier)} className="hidden" />
-                            {pl.name}
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-1">
-                      <GripVertical className="h-3.5 w-3.5 cursor-grab text-slate-400 hover:text-slate-600" />
-                      <div className="flex flex-col gap-0.5">
-                        <button onClick={() => handleMoveCategory(idx, idx - 1)} disabled={idx === 0} className="text-slate-400 hover:text-cyan disabled:opacity-30"><ArrowUp className="h-3 w-3" /></button>
-                        <button onClick={() => handleMoveCategory(idx, idx + 1)} disabled={idx === categories.length - 1} className="text-slate-400 hover:text-cyan disabled:opacity-30"><ArrowDown className="h-3 w-3" /></button>
-                      </div>
-                      <span onClick={() => openEditCategory(c)} className="chip cursor-pointer hover:border-cyan hover:text-cyan">{c.name}</span>
-                      {c.visible_grades && c.visible_grades.length > 0 && (
-                        <span className="text-[10px] text-slate-500">({c.visible_grades.map(t => activePlans.find(p => p.tier === t)?.name ?? t).join(', ')})</span>
-                      )}
-                      <button onClick={() => handleDeleteCategory(c)} className="text-slate-600 hover:text-red-400"><XCircle className="h-3.5 w-3.5" /></button>
-                    </div>
-                  )}
-                </div>
-              ))}
-              {categories.length === 0 && <span className="text-xs text-slate-600">카테고리가 없습니다.</span>}
-            </div>
-            <div className="mt-3 flex flex-col gap-2">
-              <div className="flex gap-2">
-                <input value={newCat} onChange={e => setNewCat(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') handleAddCategory(); }} placeholder="새 카테고리 이름" className="input-field h-9 w-48 py-2 text-sm" />
-                <button onClick={handleAddCategory} disabled={!newCat.trim()} className="btn-ghost h-9 px-3 py-2 text-sm"><Plus className="h-4 w-4" /> 추가</button>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs text-slate-500">공개 등급:</span>
-                {activePlans.map(pl => (
-                  <label key={pl.id} className={`cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition ${newCatGrades.has(pl.tier) ? 'border-cyan bg-cyan/10 text-cyan' : 'border-navy-700 text-slate-500 hover:text-slate-700'}`}>
-                    <input type="checkbox" checked={newCatGrades.has(pl.tier)} onChange={() => toggleNewCatGrade(pl.tier)} className="hidden" />
-                    {pl.name}
-                  </label>
-                ))}
-                {newCatGrades.size === 0 && <span className="text-[10px] text-slate-400">선택 안 함 = 전체 공개</span>}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="font-gothic text-lg font-semibold text-slate-800">상품 관리</h2>
-            <div className="flex flex-wrap items-center gap-2">
-              {productSelectedIds.size > 0 && (
-                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-cyan/30 bg-cyan/5 px-3 py-1.5">
-                  <span className="text-sm font-medium text-cyan">{productSelectedIds.size}개 선택</span>
-                  <button onClick={() => handleBatchTrialToggle(true)} disabled={busy} className="inline-flex items-center gap-1 rounded-md border border-green-500/50 px-2.5 py-1.5 text-xs font-medium text-green-600 hover:bg-green-500/10"><Gift className="h-3.5 w-3.5" /> 체험단 신청 받기</button>
-                  <button onClick={() => handleBatchTrialToggle(false)} disabled={busy} className="inline-flex items-center gap-1 rounded-md border border-slate-400 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"><XCircle className="h-3.5 w-3.5" /> 체험단 신청 끄기</button>
-                  <button onClick={() => setProductSelectedIds(new Set())} className="text-xs text-slate-500 hover:text-slate-700">해제</button>
-                </div>
-              )}
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  value={productSearch}
-                  onChange={(e) => setProductSearch(e.target.value)}
-                  placeholder="상품명, SKU, 카테고리 검색..."
-                  className="input-field h-9 w-56 pl-9 text-sm"
-                />
-              </div>
-              <button onClick={openCreateProduct} className="btn-primary px-4 py-2 text-sm"><Plus className="h-4 w-4" /> 상품 등록</button>
-            </div>
-          </div>
-
-          {showProductForm && (
+      {(tab === 'products' || tab === 'b2b_products') && showProductForm && (
             <form onSubmit={handleProductSubmit} className="card-surface space-y-4 p-5">
               <div className="flex items-center justify-between">
                 <h3 className="font-gothic text-base font-semibold text-slate-800">{editProduct ? '상품 수정' : '새 상품 등록'}</h3>
@@ -1302,11 +1364,31 @@ export default function AdminDashboard({ profile, products, categories, orders, 
                   </div>
                 </Field>
                 <Field label="SKU"><input value={pf.sku} onChange={e => setPf({ ...pf, sku: e.target.value })} placeholder="SKU-001" className="input-field" /></Field>
-                <Field label="정상가 (원)"><input required type="number" value={pf.original_price} onChange={e => setPf({ ...pf, original_price: e.target.value })} placeholder="89000" className="input-field" /></Field>
-                <Field label="회원가 (원)"><input required type="number" value={pf.club_price} onChange={e => setPf({ ...pf, club_price: e.target.value })} placeholder="69000" className="input-field" /></Field>
+                <Field label="일반 판매가 (원)"><input required type="number" value={pf.original_price} onChange={e => setPf({ ...pf, original_price: e.target.value })} placeholder="89000" className="input-field" /></Field>
+                <Field label="멤버쉽 판매가 (원)"><input required type="number" value={pf.club_price} onChange={e => setPf({ ...pf, club_price: e.target.value })} placeholder="69000" className="input-field" /></Field>
+                <Field label="B2B 판매가 (원)"><input type="number" value={pf.b2b_price} onChange={e => setPf({ ...pf, b2b_price: e.target.value })} placeholder="비워두면 일반 판매가와 동일" className="input-field" /></Field>
+                <div className="md:col-span-2">
+                  <Field label="판매 몰">
+                    {editProduct ? (
+                      <select value={formChannel} onChange={e => setFormChannel(e.target.value as 'member' | 'b2b' | 'both')} className="input-field">
+                        <option value="member">멤버쉽몰 전용</option>
+                        <option value="b2b">사업자몰 전용</option>
+                        <option value="both">두 몰 모두 판매</option>
+                      </select>
+                    ) : (
+                      <div className="input-field bg-slate-50 text-sm text-slate-600">{formChannel === 'member' ? '멤버쉽몰 전용 (구독 회원에게만 노출)' : '사업자몰 전용 (승인된 사업자에게만 노출)'}</div>
+                    )}
+                  </Field>
+                  <p className="mt-1 text-[10px] text-slate-400">상품 등록 위치(상품 관리 / B2B 상품관리)에 따라 판매 몰이 결정됩니다. 두 몰에 모두 팔려면 각 몰에 각각 등록해 주세요.</p>
+                </div>
                 <div className="md:col-span-2"><Field label="상품 설명"><textarea value={pf.description} onChange={e => setPf({ ...pf, description: e.target.value })} rows={3} className="input-field resize-none" /></Field></div>
                 <div className="md:col-span-2">
-                  <ImageUpload label="대표 이미지" value={pf.image_url} onChange={(url) => setPf({ ...pf, image_url: url })} />
+                  <ImageUpload label="대표 이미지 (멤버쉽몰)" value={pf.image_url} onChange={(url) => setPf({ ...pf, image_url: url })} />
+                  <p className="mt-1 text-[10px] text-slate-400">멤버쉽몰 상품 목록과 상세페이지에 표시됩니다.</p>
+                </div>
+                <div className="md:col-span-2">
+                  <ImageUpload label="B2B 대표 이미지 (사업자몰)" value={pf.b2b_image_url} onChange={(url) => setPf({ ...pf, b2b_image_url: url })} />
+                  <p className="mt-1 text-[10px] text-slate-400">사업자몰 전용 이미지입니다. 멤버쉽몰 대표 이미지와 별도로 관리되며, 비워 두면 멤버쉽몰 대표 이미지가 표시됩니다.</p>
                 </div>
                 <div className="md:col-span-2">
                   <label className="mb-1.5 block text-xs font-medium text-slate-400">서브 이미지 (최대 6장)</label>
@@ -1411,14 +1493,101 @@ export default function AdminDashboard({ profile, products, categories, orders, 
                 <button type="button" onClick={() => setShowProductForm(false)} className="btn-ghost px-5 py-2.5 text-sm">취소</button>
               </div>
             </form>
-          )}
+      )}
+
+      {/* ── Products ── */}
+      {tab === 'products' && (
+        <div className="space-y-4">
+          {/* Categories */}
+          <div className="card-surface p-4">
+            <div className="mb-3 flex items-center gap-2 font-gothic text-sm font-semibold text-slate-700"><Tag className="h-4 w-4 text-cyan" /> 카테고리 관리 <span className="text-xs font-normal text-slate-500">· 드래그하여 순서 변경</span></div>
+            <div className="flex flex-wrap items-start gap-2">
+              {categories.map((c, idx) => (
+                <div key={c.id} className="flex flex-col gap-1.5 rounded-lg border border-navy-700 p-2" draggable onDragStart={e => { e.dataTransfer.setData('text/plain', String(idx)); }} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); const from = parseInt(e.dataTransfer.getData('text/plain'), 10); if (!isNaN(from)) handleMoveCategory(from, idx); }}>
+                  {editCatId === c.id ? (
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center gap-1">
+                        <input value={editCatName} onChange={e => setEditCatName(e.target.value)}
+                          onKeyDown={e => { if (e.key === 'Enter') handleRenameCategory(c); if (e.key === 'Escape') { setEditCatId(null); setEditCatName(''); setEditCatGrades(new Set()); } }}
+                          autoFocus className="input-field h-7 w-28 px-2 py-1 text-xs" />
+                        <button onClick={() => handleRenameCategory(c)} className="text-xs text-cyan hover:underline">저장</button>
+                        <button onClick={() => { setEditCatId(null); setEditCatName(''); setEditCatGrades(new Set()); }} className="text-slate-500 hover:text-slate-600"><XCircle className="h-3.5 w-3.5" /></button>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {activePlans.map(pl => (
+                          <label key={pl.id} className={`cursor-pointer rounded-md border px-2 py-0.5 text-[10px] font-medium transition ${editCatGrades.has(pl.tier) ? 'border-cyan bg-cyan/10 text-cyan' : 'border-navy-700 text-slate-500 hover:text-slate-700'}`}>
+                            <input type="checkbox" checked={editCatGrades.has(pl.tier)} onChange={() => toggleEditCatGrade(pl.tier)} className="hidden" />
+                            {pl.name}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1">
+                      <GripVertical className="h-3.5 w-3.5 cursor-grab text-slate-400 hover:text-slate-600" />
+                      <div className="flex flex-col gap-0.5">
+                        <button onClick={() => handleMoveCategory(idx, idx - 1)} disabled={idx === 0} className="text-slate-400 hover:text-cyan disabled:opacity-30"><ArrowUp className="h-3 w-3" /></button>
+                        <button onClick={() => handleMoveCategory(idx, idx + 1)} disabled={idx === categories.length - 1} className="text-slate-400 hover:text-cyan disabled:opacity-30"><ArrowDown className="h-3 w-3" /></button>
+                      </div>
+                      <span onClick={() => openEditCategory(c)} className="chip cursor-pointer hover:border-cyan hover:text-cyan">{c.name}</span>
+                      {c.visible_grades && c.visible_grades.length > 0 && (
+                        <span className="text-[10px] text-slate-500">({c.visible_grades.map(t => activePlans.find(p => p.tier === t)?.name ?? t).join(', ')})</span>
+                      )}
+                      <button onClick={() => handleDeleteCategory(c)} className="text-slate-600 hover:text-red-400"><XCircle className="h-3.5 w-3.5" /></button>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {categories.length === 0 && <span className="text-xs text-slate-600">카테고리가 없습니다.</span>}
+            </div>
+            <div className="mt-3 flex flex-col gap-2">
+              <div className="flex gap-2">
+                <input value={newCat} onChange={e => setNewCat(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') handleAddCategory(); }} placeholder="새 카테고리 이름" className="input-field h-9 w-48 py-2 text-sm" />
+                <button onClick={handleAddCategory} disabled={!newCat.trim()} className="btn-ghost h-9 px-3 py-2 text-sm"><Plus className="h-4 w-4" /> 추가</button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-slate-500">공개 등급:</span>
+                {activePlans.map(pl => (
+                  <label key={pl.id} className={`cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition ${newCatGrades.has(pl.tier) ? 'border-cyan bg-cyan/10 text-cyan' : 'border-navy-700 text-slate-500 hover:text-slate-700'}`}>
+                    <input type="checkbox" checked={newCatGrades.has(pl.tier)} onChange={() => toggleNewCatGrade(pl.tier)} className="hidden" />
+                    {pl.name}
+                  </label>
+                ))}
+                {newCatGrades.size === 0 && <span className="text-[10px] text-slate-400">선택 안 함 = 전체 공개</span>}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-gothic text-lg font-semibold text-slate-800">상품 관리</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {productSelectedIds.size > 0 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-cyan/30 bg-cyan/5 px-3 py-1.5">
+                  <span className="text-sm font-medium text-cyan">{productSelectedIds.size}개 선택</span>
+                  <button onClick={() => handleBatchTrialToggle(true)} disabled={busy} className="inline-flex items-center gap-1 rounded-md border border-green-500/50 px-2.5 py-1.5 text-xs font-medium text-green-600 hover:bg-green-500/10"><Gift className="h-3.5 w-3.5" /> 체험단 신청 받기</button>
+                  <button onClick={() => handleBatchTrialToggle(false)} disabled={busy} className="inline-flex items-center gap-1 rounded-md border border-slate-400 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"><XCircle className="h-3.5 w-3.5" /> 체험단 신청 끄기</button>
+                  <button onClick={() => setProductSelectedIds(new Set())} className="text-xs text-slate-500 hover:text-slate-700">해제</button>
+                </div>
+              )}
+              <div className="relative">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={productSearch}
+                  onChange={(e) => setProductSearch(e.target.value)}
+                  placeholder="상품명, SKU, 카테고리 검색..."
+                  className="input-field h-9 w-56 pl-9 text-sm"
+                />
+              </div>
+              <button onClick={() => openCreateProduct('member')} className="btn-primary px-4 py-2 text-sm"><Plus className="h-4 w-4" /> 상품 등록</button>
+            </div>
+          </div>
 
           {/* Product list */}
-          {filteredProducts.length > 0 && (
-            <label className="flex items-center gap-2 text-sm text-slate-500"><input type="checkbox" checked={productSelectedIds.size === filteredProducts.length} onChange={() => setProductSelectedIds(productSelectedIds.size === filteredProducts.length ? new Set() : new Set(filteredProducts.map(p => p.id)))} className="h-4 w-4 rounded" /> 전체 선택</label>
+          {memberProducts.length > 0 && (
+            <label className="flex items-center gap-2 text-sm text-slate-500"><input type="checkbox" checked={productSelectedIds.size === memberProducts.length} onChange={() => setProductSelectedIds(productSelectedIds.size === memberProducts.length ? new Set() : new Set(memberProducts.map(p => p.id)))} className="h-4 w-4 rounded" /> 전체 선택</label>
           )}
           <div className="space-y-3">
-            {filteredProducts.map((p) => {
+            {memberProducts.map((p) => {
               const idx = products.indexOf(p);
               const discount = calcDiscountRate(p.original_price, p.club_price);
               const productCatIds = p.category_ids && p.category_ids.length > 0 ? p.category_ids : (p.category_id ? [p.category_id] : []);
@@ -1446,6 +1615,7 @@ export default function AdminDashboard({ profile, products, categories, orders, 
                           {p.detail_link && <a href={p.detail_link} target="_blank" rel="noopener noreferrer" className="flex items-center gap-0.5 text-cyan hover:underline"><ExternalLink className="h-3 w-3" /> 원본 보기</a>}
                           {!p.is_active && <span className="text-red-400">판매 중단</span>}
                           {p.is_trial_available && <span className="inline-flex items-center gap-0.5 rounded-full border border-gold/40 bg-gold/5 px-2 py-0.5 font-medium text-gold-light"><Gift className="h-3 w-3" /> 체험단</span>}
+                          {p.channel === 'both' && <span className="text-slate-600">멤버쉽몰+사업자몰 공용</span>}
                         </div>
                       </div>
                     </div>
@@ -1459,14 +1629,128 @@ export default function AdminDashboard({ profile, products, categories, orders, 
                 </div>
               );
             })}
-            {filteredProducts.length === 0 && (
+            {memberProducts.length === 0 && (
               <div className="card-surface grid place-items-center py-16 text-center">
                 <Package className="mb-3 h-10 w-10 text-slate-700" />
                 <p className="text-sm text-slate-500">{productSearch.trim() ? '검색 결과가 없습니다.' : '등록된 상품이 없습니다.'}</p>
-                {!productSearch.trim() && <button onClick={openCreateProduct} className="btn-primary mt-4 px-4 py-2 text-sm"><Plus className="h-4 w-4" /> 첫 상품 등록</button>}
+                {!productSearch.trim() && <button onClick={() => openCreateProduct('member')} className="btn-primary mt-4 px-4 py-2 text-sm"><Plus className="h-4 w-4" /> 첫 상품 등록</button>}
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* ── B2B 상품관리 ── */}
+      {tab === 'b2b_products' && (
+        <div className="space-y-4">
+          <div className="rounded-lg border border-cyan/30 bg-cyan/5 px-4 py-3 text-xs text-slate-600">
+            B2B 사업자몰에 노출되는 상품을 관리합니다. 승인된 사업자 회원만 사업자몰에 접근할 수 있습니다. 여기서 등록한 상품은 멤버쉽몰에는 노출되지 않으며, B2B 판매가를 비우면 일반 판매가와 동일한 가격으로 판매됩니다.
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-gothic text-lg font-semibold text-slate-800">B2B 상품 관리 <span className="ml-1 text-xs font-normal text-slate-500">({b2bProducts.length}개)</span></h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={productSearch}
+                  onChange={(e) => setProductSearch(e.target.value)}
+                  placeholder="상품명, SKU, 카테고리 검색..."
+                  className="input-field h-9 w-56 pl-9 text-sm"
+                />
+              </div>
+              <button onClick={() => openCreateProduct('b2b')} className="btn-primary px-4 py-2 text-sm"><Plus className="h-4 w-4" /> 상품 등록</button>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {b2bProducts.map((p) => {
+              const b2bPrice = p.b2b_price ?? p.club_price;
+              const b2bDiscount = calcDiscountRate(p.original_price, b2bPrice);
+              const b2bImage = p.b2b_image_url ?? p.image_url;
+              return (
+                <div key={p.id} className="card-surface flex flex-wrap items-start justify-between gap-3 p-4">
+                  <div className="flex items-start gap-3">
+                    {b2bImage ? <img src={b2bImage} alt="" className="h-12 w-12 rounded-lg object-cover" /> : <div className="grid h-12 w-12 place-items-center rounded-lg bg-navy-800"><Package className="h-5 w-5 text-slate-600" /></div>}
+                    <div>
+                      <h3 className="font-gothic text-base font-semibold text-slate-800">{p.name}</h3>
+                      <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                        <span>B2B가 {formatKRW(b2bPrice)}</span>
+                        {b2bDiscount > 0 && <span className="text-red-400">{b2bDiscount}%</span>}
+                        <span className="text-slate-600">멤버쉽가 {formatKRW(p.club_price)}</span>
+                        <span>재고 {p.stock}</span>
+                        {!p.is_active && <span className="text-red-400">멤버쉽몰 판매 중단</span>}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <IconBtn onClick={() => openEditProduct(p)} title="수정" icon={Edit2} hover="hover:border-cyan hover:text-cyan" />
+                    <IconBtn onClick={() => handleCopyProduct(p)} title="복사" icon={Copy} hover="hover:border-cyan hover:text-cyan" />
+                    <IconBtn onClick={() => handleDeleteProduct(p)} title="삭제" icon={Trash2} hover="hover:border-red-500 hover:text-red-400" />
+                  </div>
+                </div>
+              );
+            })}
+            {b2bProducts.length === 0 && (
+              <div className="card-surface grid place-items-center py-16 text-center">
+                <Package className="mb-3 h-10 w-10 text-slate-700" />
+                <p className="text-sm text-slate-500">{productSearch.trim() ? '검색 결과가 없습니다.' : '사업자몰에 등록된 상품이 없습니다.'}</p>
+                {!productSearch.trim() && <button onClick={() => openCreateProduct('b2b')} className="btn-primary mt-4 px-4 py-2 text-sm"><Plus className="h-4 w-4" /> 첫 상품 등록</button>}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── B2B 승인관리 ── */}
+      {tab === 'b2b_applications' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-gothic text-lg font-semibold text-slate-800">B2B 승인 관리 <span className="ml-1 text-xs font-normal text-slate-500">({b2bApplications.filter(a => a.status === 'pending').length}건 대기)</span></h2>
+          </div>
+          {b2bApplications.length === 0 ? (
+            <div className="card-surface grid place-items-center py-16 text-center">
+              <Building2 className="mb-3 h-10 w-10 text-slate-700" />
+              <p className="text-sm text-slate-500">B2B 신청이 없습니다.</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {b2bApplications.map(app => {
+                const sc = b2bAppStatusConfig[app.status] ?? b2bAppStatusConfig.pending;
+                const applicant = profiles.find(p => p.id === app.user_id);
+                return (
+                  <div key={app.id} className="card-surface flex flex-wrap items-start justify-between gap-3 p-4">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-gothic text-base font-semibold text-slate-800">{app.company_name}</h3>
+                        <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${sc.cls}`}>{sc.label}</span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                        <span>신청자: {applicant?.full_name ?? '알 수 없음'}{applicant?.email ? ` (${applicant.email})` : ''}</span>
+                        {app.business_number && <span>사업자등록번호: {app.business_number}</span>}
+                        {app.representative_name && <span>대표자: {app.representative_name}</span>}
+                        <span className="flex items-center gap-1"><Calendar className="h-3 w-3" /> {formatDateTime(app.created_at)}</span>
+                      </div>
+                      {app.reject_reason && app.status === 'rejected' && <div className="mt-1 text-xs text-red-400">거절 사유: {app.reject_reason}</div>}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button onClick={() => handleViewLicense(app.license_path)} className="btn-ghost px-3 py-1.5 text-xs">사업자등록증 보기</button>
+                      {app.status === 'pending' && (<>
+                        <button onClick={() => handleReviewB2BApplication(app.id, app.user_id, 'approved', app.company_name)} disabled={busy} className="btn-primary px-3 py-1.5 text-xs"><CheckCircle2 className="mr-1 inline h-3.5 w-3.5" /> 승인</button>
+                        <button onClick={() => handleReviewB2BApplication(app.id, app.user_id, 'rejected', app.company_name)} disabled={busy} className="btn-ghost px-3 py-1.5 text-xs hover:text-red-400 hover:border-red-500"><XCircle className="mr-1 inline h-3.5 w-3.5" /> 거절</button>
+                      </>)}
+                      {app.status === 'approved' && (
+                        <button onClick={() => handleRevokeB2B(app.user_id, app.company_name)} disabled={busy} className="btn-ghost px-3 py-1.5 text-xs hover:text-red-400 hover:border-red-500"><Power className="mr-1 inline h-3.5 w-3.5" /> 권한 해제</button>
+                      )}
+                      {app.status === 'rejected' && (
+                        <button onClick={() => handleReviewB2BApplication(app.id, app.user_id, 'approved', app.company_name)} disabled={busy} className="btn-primary px-3 py-1.5 text-xs"><CheckCircle2 className="mr-1 inline h-3.5 w-3.5" /> 승인으로 변경</button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1529,7 +1813,24 @@ export default function AdminDashboard({ profile, products, categories, orders, 
                         <div className="flex items-center gap-2">
                           <h3 className="font-gothic text-base font-semibold text-slate-800">{o.recipient_name ?? '알 수 없음'}</h3>
                           <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${sc.cls}`}>{o.status === 'pending' && <Clock className="h-3 w-3" />}{sc.label}</span>
+                          {o.payment_method === 'manual' && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-gold/40 bg-gold/5 px-2 py-0.5 text-xs font-medium text-gold">무통장입금</span>
+                          )}
                         </div>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-400">
+                          <span>주문번호:</span>
+                          <code className="font-mono text-slate-600">{o.id.slice(0, 8)}</code>
+                        </div>
+                        {(() => {
+                          const orderer = profiles.find(p => p.id === o.user_id);
+                          const ordererName = orderer?.full_name ?? '비회원';
+                          const isDifferent = ordererName !== o.recipient_name;
+                          return (
+                            <div className="mt-0.5 text-xs text-slate-500">
+                              회원: <span className={isDifferent ? 'font-medium text-slate-700' : 'text-slate-500'}>{ordererName}</span>{orderer?.email && <span className="text-slate-400"> ({orderer.email})</span>}
+                            </div>
+                          );
+                        })()}
                         <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
                           <span className="flex items-center gap-1"><Calendar className="h-3 w-3" /> {formatDateTime(o.created_at)}</span>
                           <span className="flex items-center gap-1 text-cyan"><Banknote className="h-3 w-3" /> {formatKRW(o.total_amount)}</span>
@@ -1541,8 +1842,31 @@ export default function AdminDashboard({ profile, products, categories, orders, 
                         <div className="mt-2 text-xs text-slate-500">상품: {orderItems.filter(i => i.order_id === o.id).map(i => `${i.product_name} x ${i.quantity}`).join(', ') || '주문 상품 정보 없음'}</div>
                         {o.shipping_message && <div className="mt-1 text-xs text-slate-500">배송 메세지: {o.shipping_message}</div>}
                         {o.cash_receipt_requested && (
-                          <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-cyan/30 bg-cyan/5 px-2.5 py-1.5 text-xs font-medium text-cyan">
-                            <Receipt className="h-3.5 w-3.5" /> 현금영수증 {o.cash_receipt_type === 'business' ? '지출증빙' : '소득공제'} · {o.cash_receipt_number}
+                          <div className="mt-2 rounded-lg border border-cyan/30 bg-cyan/5 p-3">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan">
+                              <Receipt className="h-3.5 w-3.5" /> 현금영수증 {o.cash_receipt_type === 'business' ? '지출증빙' : '소득공제'} · {o.cash_receipt_number}
+                            </div>
+                            <div className="mt-2 flex items-center gap-2 rounded bg-white/60 px-2 py-1.5">
+                              <span className="text-xs text-slate-500">주문번호 (KCP 입력용)</span>
+                              <code className="text-xs font-mono text-slate-800">{o.id}</code>
+                              <button
+                                onClick={() => { navigator.clipboard.writeText(o.id); }}
+                                className="inline-flex items-center gap-1 rounded border border-cyan/40 px-1.5 py-0.5 text-[10px] font-medium text-cyan transition hover:bg-cyan/10"
+                              >
+                                <Copy className="h-3 w-3" /> 복사
+                              </button>
+                              <span className="text-xs text-slate-500">· {formatKRW(o.total_amount)}</span>
+                            </div>
+                            <div className="mt-1.5 flex items-center gap-2 rounded bg-white/60 px-2 py-1.5">
+                              <span className="text-xs text-slate-500">거래일시 (KCP 입력용)</span>
+                              <code className="text-xs font-mono text-slate-800">{formatKCPTransactionDate(o.created_at)}</code>
+                              <button
+                                onClick={() => { navigator.clipboard.writeText(formatKCPTransactionDate(o.created_at)); }}
+                                className="inline-flex items-center gap-1 rounded border border-cyan/40 px-1.5 py-0.5 text-[10px] font-medium text-cyan transition hover:bg-cyan/10"
+                              >
+                                <Copy className="h-3 w-3" /> 복사
+                              </button>
+                            </div>
                           </div>
                         )}
                         {o.combined_shipping && (
@@ -1610,13 +1934,15 @@ export default function AdminDashboard({ profile, products, categories, orders, 
               />
             </div>
             <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
-              {([['all', '전체'], ['special_requested', '특별회원미승인'], ['special_approved', '특별회원승인']] as [typeof memberFilter, string][]).map(([k, label]) => {
+              {([['all', '전체'], ['special_requested', '특별회원미승인'], ['special_approved', '특별회원승인'], ['b2b', '사업자회원'], ['b2b_requested', '사업자미승인'], ['b2b_approved', '사업자승인']] as [typeof memberFilter, string][]).map(([k, label]) => {
                 const pendingSpecialCount = k === 'special_requested' ? profiles.filter(p => p.special_member_status === 'requested').length : 0;
+                const pendingB2BCount = k === 'b2b_requested' ? profiles.filter(p => p.b2b_status === 'requested').length : 0;
+                const badge = pendingSpecialCount || pendingB2BCount;
                 return (
                 <button key={k} onClick={() => setMemberFilter(k)} className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${memberFilter === k ? 'bg-cyan text-white shadow-glow' : 'text-slate-500 hover:text-slate-700'}`}>
                   {label}
-                  {pendingSpecialCount > 0 && (
-                    <span className={`ml-1.5 inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${memberFilter === k ? 'bg-white text-cyan' : 'bg-red-500 text-white animate-pulse'}`}>{pendingSpecialCount}</span>
+                  {badge > 0 && (
+                    <span className={`ml-1.5 inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${memberFilter === k ? 'bg-white text-cyan' : 'bg-red-500 text-white animate-pulse'}`}>{badge}</span>
                   )}
                 </button>
                 );
@@ -1651,6 +1977,7 @@ export default function AdminDashboard({ profile, products, categories, orders, 
                     <th className="px-4 py-3 font-medium">카페 닉네임</th>
                     <th className="px-4 py-3 font-medium">카페 회원 여부</th>
                     <th className="px-4 py-3 font-medium">특별회원</th>
+                    <th className="px-4 py-3 font-medium">사업자몰</th>
                     <th className="px-4 py-3 font-medium">연락처</th>
                     <th className="px-4 py-3 font-medium">구독 상태</th>
                     <th className="px-4 py-3 font-medium">등급</th>
@@ -1689,6 +2016,28 @@ export default function AdminDashboard({ profile, products, categories, orders, 
                           ) : (
                             <span className="text-xs text-slate-400">—</span>
                           )}
+                        </td>
+                        <td className="px-4 py-3">
+                          {(() => {
+                            const b2bApp = b2bApplications.filter(a => a.user_id === p.id).sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0];
+                            if (p.b2b_status === 'approved') return (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-green-500/40 bg-green-500/5 px-2.5 py-0.5 text-xs font-medium text-green-400"><CheckCircle2 className="h-3 w-3" /> 승인{p.b2b_company_name ? ` · ${p.b2b_company_name}` : ''}</span>
+                            );
+                            if (p.b2b_status === 'requested') return (
+                              <div className="flex flex-col items-start gap-1">
+                                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/5 px-2.5 py-0.5 text-xs font-medium text-amber-600"><Clock className="h-3 w-3" /> 대기{p.b2b_company_name ? ` · ${p.b2b_company_name}` : ''}</span>
+                                <div className="flex gap-1">
+                                  {b2bApp && <button onClick={() => handleViewLicense(b2bApp.license_path)} className="rounded-md border border-navy-700 px-1.5 py-0.5 text-[10px] text-slate-600 transition hover:border-cyan hover:text-cyan">등록증</button>}
+                                  {b2bApp && <button onClick={() => handleReviewB2BApplication(b2bApp.id, p.id, 'approved', b2bApp.company_name)} disabled={busy} className="rounded-md border border-green-500/50 px-1.5 py-0.5 text-[10px] font-medium text-green-500 hover:bg-green-500/10">승인</button>}
+                                  {b2bApp && <button onClick={() => handleReviewB2BApplication(b2bApp.id, p.id, 'rejected', b2bApp.company_name)} disabled={busy} className="rounded-md border border-red-500/50 px-1.5 py-0.5 text-[10px] font-medium text-red-400 hover:bg-red-500/10">반려</button>}
+                                </div>
+                              </div>
+                            );
+                            if (p.b2b_status === 'rejected') return (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/5 px-2.5 py-0.5 text-xs font-medium text-red-400"><XCircle className="h-3 w-3" /> 반려{p.b2b_company_name ? ` · ${p.b2b_company_name}` : ''}</span>
+                            );
+                            return <span className="text-xs text-slate-400">—</span>;
+                          })()}
                         </td>
                         <td className="px-4 py-3 text-slate-600">{p.phone ?? '—'}</td>
                         <td className="px-4 py-3">
@@ -1875,6 +2224,63 @@ export default function AdminDashboard({ profile, products, categories, orders, 
               })}
             </div>
           )}
+          <div className="flex items-center justify-between">
+            <h2 className="font-gothic text-lg font-semibold text-slate-800">카드 결제 내역 (최근 100건)</h2>
+            <button onClick={loadCardPayments} className="btn-ghost px-4 py-2 text-sm">
+              <Loader2 className={`h-4 w-4 ${cardPaymentsLoading ? 'animate-spin' : ''}`} /> 새로고침
+            </button>
+          </div>
+          {cardPaymentsLoading ? (
+            <div className="card-surface grid place-items-center py-16 text-center">
+              <Loader2 className="mb-3 h-8 w-8 animate-spin text-slate-400" />
+              <p className="text-sm text-slate-500">불러오는 중...</p>
+            </div>
+          ) : cardPayments.length === 0 ? (
+            <div className="card-surface grid place-items-center py-16 text-center">
+              <CheckCircle2 className="mb-3 h-10 w-10 text-slate-700" />
+              <p className="text-sm text-slate-500">카드 결제 내역이 없습니다.</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {cardPayments.map(p => {
+                const mp = profiles.find(prof => prof.id === p.user_id);
+                const plan = plans.find(pl => pl.id === p.plan_id);
+                const statusCfg = p.status === 'paid'
+                  ? { label: '결제 완료', cls: 'border-green-500/40 text-green-400 bg-green-500/5' }
+                  : p.status === 'pending'
+                    ? { label: '확인 대기', cls: 'border-amber-500/40 text-amber-600 bg-amber-500/5' }
+                    : { label: p.status, cls: 'border-slate-600 text-slate-500' };
+                return (
+                  <div key={p.id} className="card-surface p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className="grid h-10 w-10 place-items-center rounded-lg bg-gold/10">
+                          <Receipt className="h-5 w-5 text-gold" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-medium text-slate-800">{mp?.full_name ?? '알 수 없음'}</span>
+                            <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${statusCfg.cls}`}>{statusCfg.label}</span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                            <span>회원: {mp?.email ?? '—'}</span>
+                            <span>등급: {plan?.name ?? '—'}</span>
+                            <span>결제 주기: {p.billing_period === 'annual' ? '연 결제' : '월 결제'}</span>
+                            <span>결제ID: {p.portone_payment_id ?? '—'}</span>
+                            <span>시각: {formatDateTime(p.created_at)}</span>
+                          </div>
+                          {p.status === 'pending' && (
+                            <p className="mt-1 text-xs text-amber-600">결제 확인 진행 중입니다. 포트원에서 결제 승인 상태가 확인되면 자동으로 완료 처리됩니다.</p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="text-lg font-bold text-cyan">{formatKRW(p.amount)}</div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
       {tab === 'posts' && (
@@ -1946,6 +2352,8 @@ export default function AdminDashboard({ profile, products, categories, orders, 
           </div>
         </div>
       )}
+
+      {tab === 'admin_board' && <AdminBoard adminId={profile.id} adminName={profile.full_name} />}
 
       {/* ── Reviews ── */}
       {tab === 'reviews' && (

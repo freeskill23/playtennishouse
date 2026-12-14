@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback } from 'react';
-import { supabase, isSupabaseConfigured } from './supabase';
+import { supabase, supabaseUrl, supabaseAnonKey, isSupabaseConfigured } from './supabase';
 import {
   Profile, SubscriptionPlan, Category, Product, CartItemWithProduct,
   Order, OrderItem, Address, Post, Setting, SelectedOption, Inquiry, Review, TrialApplication, TrialEligibility, BillingPeriod,
+  ShopChannel, B2BApplication, B2BApplicationStatus,
 } from './types';
 
 // ============================================================
@@ -131,6 +132,18 @@ export function getSettingValue(settings: Setting[], key: string): string | null
   return settings.find((s) => s.key === key)?.value ?? null;
 }
 
+export async function fetchPublicSettings(keys: string[]): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (!isSupabaseConfigured || !supabase || keys.length === 0) return map;
+  const { data, error } = await supabase.from('settings').select('key, value').in('key', keys);
+  if (error) {
+    console.error('fetch public settings error', error);
+    return map;
+  }
+  for (const row of (data as { key: string; value: string }[]) ?? []) map.set(row.key, row.value);
+  return map;
+}
+
 export async function updateSetting(key: string, value: string) {
   if (!isSupabaseConfigured || !supabase) return;
   const { error } = await supabase
@@ -139,7 +152,7 @@ export async function updateSetting(key: string, value: string) {
   if (error) console.error('update setting error', error);
 }
 
-export function useCart(userId: string | undefined) {
+export function useCart(userId: string | undefined, channel: ShopChannel = 'member') {
   const [items, setItems] = useState<CartItemWithProduct[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -155,6 +168,7 @@ export function useCart(userId: string | undefined) {
         .from('cart_items')
         .select('*, product:products(*)')
         .eq('user_id', userId)
+        .eq('channel', channel)
         .order('created_at', { ascending: false });
       if (error) throw error;
       setItems((data as CartItemWithProduct[]) ?? []);
@@ -164,7 +178,7 @@ export function useCart(userId: string | undefined) {
     } finally {
       setLoading(false);
     }
-  }, [userId]);
+  }, [userId, channel]);
 
   useEffect(() => {
     refresh();
@@ -221,7 +235,12 @@ function optionsMatch(a: SelectedOption[] | null, b: SelectedOption[] | null): b
   return true;
 }
 
-export async function addToCart(productId: string, quantity: number = 1, selectedOptions?: SelectedOption[]) {
+export async function addToCart(
+  productId: string,
+  quantity: number = 1,
+  selectedOptions?: SelectedOption[],
+  channel: ShopChannel = 'member',
+) {
   if (!isSupabaseConfigured || !supabase) throw new Error('장바구니 서비스를 사용할 수 없습니다.');
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError || !userData.user) throw new Error('로그인이 필요합니다.');
@@ -231,7 +250,8 @@ export async function addToCart(productId: string, quantity: number = 1, selecte
     .from('cart_items')
     .select('id, quantity, selected_options')
     .eq('user_id', userData.user.id)
-    .eq('product_id', productId);
+    .eq('product_id', productId)
+    .eq('channel', channel);
   if (existingError) throw existingError;
 
   const match = (existingItems as any[])?.find((item) => {
@@ -244,7 +264,8 @@ export async function addToCart(productId: string, quantity: number = 1, selecte
       .from('cart_items')
       .update({ quantity: match.quantity + quantity })
       .eq('id', match.id)
-      .eq('user_id', userData.user.id);
+      .eq('user_id', userData.user.id)
+      .eq('channel', channel);
     if (error) throw error;
     return;
   }
@@ -254,6 +275,7 @@ export async function addToCart(productId: string, quantity: number = 1, selecte
     product_id: productId,
     quantity,
     selected_options: optionsJson,
+    channel,
   });
   if (error) throw error;
 }
@@ -272,9 +294,79 @@ export async function removeFromCart(cartItemId: string) {
   await supabase.from('cart_items').delete().eq('id', cartItemId);
 }
 
-export async function clearCart(userId: string) {
+export async function clearCart(userId: string, channel: ShopChannel = 'member') {
   if (!isSupabaseConfigured || !supabase) return;
-  await supabase.from('cart_items').delete().eq('user_id', userId);
+  await supabase.from('cart_items').delete().eq('user_id', userId).eq('channel', channel);
+}
+
+// ============================================================
+// B2B applications
+// ============================================================
+
+export function useMyB2BApplication(userId: string | undefined) {
+  const [application, setApplication] = useState<B2BApplication | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const refresh = useCallback(async () => {
+    if (!userId || !isSupabaseConfigured || !supabase) {
+      setApplication(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('b2b_applications')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      if (error) throw error;
+      setApplication((data as B2BApplication[])?.[0] ?? null);
+    } catch (e) {
+      console.error('b2b application load error', e);
+      setApplication(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  return { application, loading, refresh };
+}
+
+export async function submitB2BApplication(input: {
+  companyName: string;
+  businessNumber?: string;
+  representativeName?: string;
+  licensePath: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!isSupabaseConfigured || !supabase) return { ok: false, error: '서비스를 사용할 수 없습니다.' };
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) return { ok: false, error: '로그인이 필요합니다.' };
+
+  const { error: insertError } = await supabase.from('b2b_applications').insert({
+    company_name: input.companyName,
+    business_number: input.businessNumber || null,
+    representative_name: input.representativeName || null,
+    license_path: input.licensePath,
+  });
+  if (insertError) {
+    console.error('b2b application insert error', insertError);
+    return { ok: false, error: '신청 접수에 실패했습니다. 잠시 후 다시 시도해 주세요.' };
+  }
+
+  const { error: profileError } = await supabase
+    .from('profiles')
+    .update({ b2b_status: 'requested', b2b_company_name: input.companyName })
+    .eq('id', userData.user.id);
+  if (profileError) {
+    console.error('b2b profile update error', profileError);
+  }
+  return { ok: true };
 }
 
 // ============================================================
@@ -294,6 +386,7 @@ export async function createOrder(
     portone_payment_id?: string;
     combined_shipping?: boolean;
     trial_application_id?: string | null;
+    channel?: ShopChannel;
     cash_receipt_requested?: boolean;
     cash_receipt_type?: 'personal' | 'business' | null;
     cash_receipt_number?: string | null;
@@ -305,7 +398,9 @@ export async function createOrder(
   if (!isSupabaseConfigured || !supabase) return null;
 
   const itemsTotal = items.reduce((sum, item) => {
-    const base = item.product?.club_price ?? 0;
+    const base = shipping.channel === 'b2b'
+      ? (item.product?.b2b_price ?? item.product?.club_price ?? 0)
+      : (item.product?.club_price ?? 0);
     const optionAdd = (item.selected_options ?? []).reduce((s, o) => s + (o.price_addition ?? 0), 0);
     return sum + (base + optionAdd) * item.quantity;
   }, 0);
@@ -329,6 +424,7 @@ export async function createOrder(
       points_earned: Math.floor(itemsTotal / 100),
       combined_shipping: shipping.combined_shipping ?? false,
       trial_application_id: shipping.trial_application_id ?? null,
+      channel: shipping.channel ?? 'member',
       cash_receipt_requested: shipping.cash_receipt_requested ?? false,
       cash_receipt_type: shipping.cash_receipt_type ?? null,
       cash_receipt_number: shipping.cash_receipt_number ?? null,
@@ -346,13 +442,18 @@ export async function createOrder(
     const optionLabel = item.selected_options && item.selected_options.length > 0
       ? item.selected_options.map(o => `${o.name}: ${o.value}`).join(', ')
       : null;
+    const unitPrice = shipping.channel === 'b2b'
+      ? (item.product?.b2b_price ?? item.product?.club_price ?? 0)
+      : (item.product?.club_price ?? 0);
     return {
       order_id: (order as any).id,
       product_id: item.product_id,
       product_name: optionLabel ? `${item.product?.name ?? '알 수 없는 상품'} (${optionLabel})` : (item.product?.name ?? '알 수 없는 상품'),
-      product_image: item.product?.image_url ?? null,
+      product_image: shipping.channel === 'b2b'
+        ? (item.product?.b2b_image_url ?? item.product?.image_url ?? null)
+        : (item.product?.image_url ?? null),
       quantity: item.quantity,
-      unit_price: (item.product?.club_price ?? 0) + optionAdd,
+      unit_price: unitPrice + optionAdd,
       original_price: item.product?.original_price ?? 0,
     };
   });
@@ -361,7 +462,7 @@ export async function createOrder(
   if (itemsError) console.error('create order items error', itemsError);
 
   if (!skipClearCart) {
-    await clearCart(userId);
+    await clearCart(userId, shipping.channel ?? 'member');
   }
 
   return order as Order;
@@ -627,16 +728,25 @@ export async function getMyPendingCardOrders(): Promise<Array<{ id: string; port
   return (data ?? []) as Array<{ id: string; portone_payment_id: string }>;
 }
 
+export async function cancelStalePendingOrder(orderId: string): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabase
+    .from('orders')
+    .update({ status: 'cancelled', cancelled_at: new Date().toISOString() })
+    .eq('id', orderId)
+    .eq('status', 'pending');
+}
+
 export async function confirmOrderPayment(orderId: string, paymentId: string): Promise<{ ok: boolean; error?: string }> {
   if (!supabase) return { ok: false, error: '서비스를 사용할 수 없습니다.' };
-  const verifyUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verify-payment`;
+  const verifyUrl = `${supabaseUrl}/functions/v1/verify-payment`;
   try {
     const verifyRes = await fetch(verifyUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${(await supabase.auth.getSession()).data.session?.access_token ?? ''}`,
-        apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+        apikey: supabaseAnonKey,
       },
       body: JSON.stringify({ paymentId, orderId }),
     });
@@ -661,6 +771,7 @@ export async function getMyPendingCardPayments(): Promise<Array<{ portone_paymen
     .eq('user_id', userData.user.id)
     .eq('status', 'pending')
     .eq('payment_method', 'card')
+    .gte('created_at', new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString())
     .order('created_at', { ascending: false });
   if (error) return [];
   return (data ?? []) as Array<{ portone_payment_id: string; plan_id: string; billing_period: string; amount: number }>;
@@ -977,6 +1088,23 @@ export async function createTrialApplication(input: {
   return { ok: true };
 }
 
+export interface PublicTrialReview {
+  review_platform: string | null;
+  review_url: string;
+  completed_at: string | null;
+}
+
+export async function fetchPublicTrialReviews(productId: string): Promise<PublicTrialReview[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  const { data, error } = await supabase
+    .rpc('public_trial_reviews', { p_product_id: productId });
+  if (error) {
+    console.error('fetch public trial reviews error', error);
+    return [];
+  }
+  return (data as PublicTrialReview[]) ?? [];
+}
+
 export async function fetchTrialEligibility(userId: string): Promise<TrialEligibility | null> {
   if (!isSupabaseConfigured || !supabase) return null;
   const { data, error } = await supabase
@@ -1001,4 +1129,65 @@ export async function submitTrialReviewUrl(id: string, reviewUrl: string): Promi
     .eq('id', id);
   if (error) return { ok: false, error: error.message };
   return { ok: true };
+}
+
+// ============================================================
+// 비회원(게스트) 주문
+// ============================================================
+
+export interface GuestCheckoutInput {
+  items: { product_id: string; quantity: number; selected_options?: SelectedOption[] | null }[];
+  guest_name: string;
+  guest_phone: string;
+  guest_email?: string;
+  recipient_name: string;
+  recipient_phone: string;
+  address: string;
+  address_detail?: string;
+  shipping_message?: string;
+  shipping_fee: number;
+  payment_method: string;
+  payment_id: string;
+}
+
+export async function createGuestOrder(input: GuestCheckoutInput): Promise<{ order_id: string; total_amount: number } | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const { data, error } = await supabase.rpc('create_guest_order', {
+    p_items: input.items.map((it) => ({
+      product_id: it.product_id,
+      quantity: it.quantity,
+      selected_options: it.selected_options && it.selected_options.length > 0 ? it.selected_options : null,
+    })),
+    p_recipient_name: input.recipient_name,
+    p_recipient_phone: input.recipient_phone,
+    p_guest_name: input.guest_name,
+    p_guest_phone: input.guest_phone,
+    p_guest_email: input.guest_email ?? null,
+    p_address: input.address,
+    p_address_detail: input.address_detail ?? null,
+    p_shipping_message: input.shipping_message ?? null,
+    p_shipping_fee: input.shipping_fee,
+    p_payment_method: input.payment_method,
+    p_payment_id: input.payment_id,
+  });
+  if (error) {
+    console.error('create guest order error', error);
+    throw new Error(error.message);
+  }
+  return data as { order_id: string; total_amount: number };
+}
+
+export async function getGuestOrderStatus(orderId: string, paymentId: string): Promise<{ status: string; total_amount: number } | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const { data, error } = await supabase.rpc('get_guest_order_status', { p_order_id: orderId, p_payment_id: paymentId });
+  if (error) {
+    console.error('get guest order status error', error);
+    return null;
+  }
+  return (data as { status: string; total_amount: number }) ?? null;
+}
+
+export async function cancelGuestOrder(orderId: string, paymentId: string): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabase.rpc('cancel_guest_order', { p_order_id: orderId, p_payment_id: paymentId });
 }

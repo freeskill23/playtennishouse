@@ -4,6 +4,7 @@ import { Profile, SubscriptionPlan, BillingPeriod, Setting } from '../lib/types'
 import { formatKRW } from '../lib/format';
 import { requestProductPayment, generatePaymentId, isPaymentConfigured } from '../lib/payment';
 import { confirmManualSubscriptionPayment, requestBankTransferSubscription, createPendingCardPayment, getSettingValue, getMyPendingCardPayments } from '../lib/data';
+import { ANNUAL_SUBSCRIPTION_ENABLED } from '../lib/flags';
 
 interface Props {
   profile: Profile;
@@ -50,28 +51,19 @@ export default function SubscriptionGate({ profile, plans, settings, onSignOut, 
     setAutoRetrying(true);
     (async () => {
       const pending = await getMyPendingCardPayments();
-      if (pending.length === 0) { setAutoRetrying(false); return; }
       const latest = pending[0];
-      setBusy('auto-retry');
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (attempt > 0) await new Promise((r) => setTimeout(r, Math.min(3000 * attempt, 9000)));
-        const result = await confirmManualSubscriptionPayment({
-          paymentId: latest.portone_payment_id,
-          planId: latest.plan_id,
-          period: latest.billing_period === 'annual' ? 'annual' : 'monthly',
-          amount: latest.amount,
-        });
-        if (result.ok) {
-          setSuccess('이전 결제가 확인되었습니다. 구독이 활성화되었습니다.');
-          onActivated();
-          setBusy(null);
-          setAutoRetrying(false);
-          return;
-        }
-      }
-      setBusy(null);
+      if (!latest) { setAutoRetrying(false); return; }
+      const result = await confirmManualSubscriptionPayment({
+        paymentId: latest.portone_payment_id,
+        planId: latest.plan_id,
+        period: latest.billing_period === 'annual' ? 'annual' : 'monthly',
+        amount: latest.amount,
+      });
       setAutoRetrying(false);
-      setError('이전 카드 결제가 정상 처리되었으나 시스템 확인이 지연되고 있습니다. 잠시 후 새로고침하거나 관리자에게 문의해 주세요. 결제금액은 안전하게 보관됩니다.');
+      if (result.ok) {
+        setSuccess('이전 결제가 확인되었습니다. 구독이 활성화되었습니다.');
+        onActivated();
+      }
     })();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -84,9 +76,10 @@ export default function SubscriptionGate({ profile, plans, settings, onSignOut, 
     (async () => {
       setBusy('redirect-confirm');
       setError(null);
-      for (let attempt = 0; attempt < 8; attempt++) {
+      let confirmError: string | null = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          if (attempt > 0) await new Promise((r) => setTimeout(r, Math.min(3000 * attempt, 12000)));
+          if (attempt > 0) await new Promise((r) => setTimeout(r, Math.min(2000 * attempt, 4000)));
           const result = await confirmManualSubscriptionPayment({
             paymentId: ctx.paymentId,
             planId: ctx.planId,
@@ -104,22 +97,25 @@ export default function SubscriptionGate({ profile, plans, settings, onSignOut, 
             setBusy(null);
             return;
           }
-          if (attempt < 7) continue;
-          setError('카드 결제는 정상적으로 처리되었습니다. 시스템 확인이 지연되고 있으며 잠시 후 자동으로 활성화됩니다. 페이지를 새로고침하거나 잠시 후 다시 접속해 주세요. 결제금액은 안전하게 보관됩니다.');
+          confirmError = result.error || '결제 확인에 실패했습니다.';
+          if (attempt < 2) continue;
+          setError(confirmError || '카드 결제는 정상적으로 처리되었습니다. 시스템 확인이 지연되고 있으며 잠시 후 자동으로 활성화됩니다. 페이지를 새로고침하거나 잠시 후 다시 접속해 주세요. 결제금액은 안전하게 보관됩니다.');
         } catch (e: any) {
-          if (attempt < 7) continue;
-          setError('카드 결제는 정상적으로 처리되었습니다. 시스템 확인이 지연되고 있으며 잠시 후 자동으로 활성화됩니다. 페이지를 새로고침하거나 잠시 후 다시 접속해 주세요. 결제금액은 안전하게 보관됩니다.');
+          confirmError = e.message || '결제 확인 중 오류가 발생했습니다.';
+          if (attempt < 2) continue;
+          setError(confirmError || '카드 결제는 정상적으로 처리되었습니다. 시스템 확인이 지연되고 있으며 잠시 후 자동으로 활성화됩니다. 페이지를 새로고침하거나 잠시 후 다시 접속해 주세요. 결제금액은 안전하게 보관됩니다.');
         }
       }
       setBusy(null);
     })();
   }, [redirectConfirming, onActivated]);
 
+  const isActiveSubscription = profile.subscription_status === 'active';
   const isApprovedSpecial = profile.special_member_status === 'approved';
   const isPendingSpecial = profile.special_member_status === 'requested';
   const isShowingGeneralPlans = !isApprovedSpecial && (!isPendingSpecial || showGeneralPlans);
 
-  const visiblePlans = activePlans.filter((p) =>
+  const visiblePlans = isActiveSubscription ? [] : activePlans.filter((p) =>
     isApprovedSpecial ? p.tier === 'premium' : isShowingGeneralPlans && p.tier !== 'premium'
   );
 
@@ -146,7 +142,7 @@ export default function SubscriptionGate({ profile, plans, settings, onSignOut, 
         duration: '1개월',
       });
     }
-    if (plan.annual_price && plan.annual_price > 0) {
+    if (ANNUAL_SUBSCRIPTION_ENABLED && plan.annual_price && plan.annual_price > 0) {
       const savings = plan.monthly_price > 0
         ? plan.monthly_price * 11 - (plan.annual_price as number)
         : undefined;
@@ -167,7 +163,7 @@ export default function SubscriptionGate({ profile, plans, settings, onSignOut, 
   async function handleSubscribe(plan: SubscriptionPlan, banner: BannerOption) {
     setError(null);
     setSuccess(null);
-    if (busy !== null) return;
+    if (busy !== null || isActiveSubscription) return;
     if (!isPaymentConfigured()) {
       setError('결제 설정이 누락되었습니다. 관리자에게 문의해 주세요.');
       return;
@@ -315,14 +311,14 @@ export default function SubscriptionGate({ profile, plans, settings, onSignOut, 
               <Crown className="h-3.5 w-3.5" /> {headline}
             </div>
             <h1 className="font-gothic text-2xl font-bold text-slate-800">
-              {profile.full_name}님, 구독기간을 선택해주세요.
+              {isActiveSubscription ? `${profile.full_name}님, 멤버쉽을 이용 중입니다.` : `${profile.full_name}님, 구독기간을 선택해주세요.`}
             </h1>
             <p className="mt-3 text-sm text-slate-500">
-              {subline}
+              {isActiveSubscription ? '현재 회원제 쇼핑몰 할인 혜택이 적용되고 있습니다.' : subline}
             </p>
           </div>
 
-          {isPendingSpecial && !showGeneralPlans ? (
+          {!isActiveSubscription && (isPendingSpecial && !showGeneralPlans ? (
             <div className="mb-6 rounded-xl border border-gold/40 bg-gold/5 p-6 text-center">
               <AlertCircle className="mx-auto mb-3 h-7 w-7 text-gold-deep" />
               <p className="font-medium text-slate-800">특별회원은 관리자 승인이 필요합니다.</p>
@@ -345,9 +341,19 @@ export default function SubscriptionGate({ profile, plans, settings, onSignOut, 
                 </p>
               </div>
             </div>
+          ))}
+
+          {isActiveSubscription && (
+            <div className="mb-6 flex items-start gap-3 rounded-lg border border-cyan/30 bg-cyan/5 px-4 py-3 text-sm text-cyan">
+              <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0" />
+              <div>
+                <p className="font-medium">월 구독이 활성화되어 있습니다.</p>
+                <p className="mt-1 text-xs text-slate-500">구독 만료일: {profile.subscription_expires_at ? new Date(profile.subscription_expires_at).toLocaleDateString('ko-KR') : '—'}</p>
+              </div>
+            </div>
           )}
 
-          {(busy === 'redirect-confirm' || busy === 'auto-retry') && (
+          {busy === 'redirect-confirm' && (
             <div className="mb-6 flex items-start gap-2 rounded-lg border border-cyan/30 bg-cyan/5 px-4 py-3 text-sm text-cyan">
               <Loader2 className="mt-0.5 h-5 w-5 shrink-0 animate-spin" />
               <span>결제 확인 중입니다. 잠시만 기다려주세요...</span>
@@ -486,7 +492,7 @@ export default function SubscriptionGate({ profile, plans, settings, onSignOut, 
             );
           })}
 
-          {visiblePlans.length === 0 && !(isPendingSpecial && !showGeneralPlans) && (
+          {!isActiveSubscription && visiblePlans.length === 0 && !(isPendingSpecial && !showGeneralPlans) && (
             <div className="card-surface p-8 text-center text-sm text-slate-500">
               {isApprovedSpecial
                 ? '현재 특별회원 전용 구독 상품이 없습니다. 관리자에게 문의해 주세요.'
@@ -494,12 +500,12 @@ export default function SubscriptionGate({ profile, plans, settings, onSignOut, 
             </div>
           )}
 
-          <div className="mt-6 flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-500">
+          {!isActiveSubscription && <div className="mt-6 flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-500">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-gold" />
             <span>
               카드 결제는 NHN KCP를 통해 즉시 활성화됩니다. 무통장 입금은 관리자가 입금 확인 후 구독을 활성화합니다.
             </span>
-          </div>
+          </div>}
 
           <div className="mt-6 text-center">
             <button onClick={async () => { await onSignOut(); }} className="text-sm text-slate-400 underline hover:text-slate-600">

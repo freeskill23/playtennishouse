@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
-  ArrowLeft, Package, ShoppingCart, TrendingDown, Check, Minus, Plus, Truck, ExternalLink, Youtube, Zap, AlertCircle,
+  ArrowLeft, Package, ShoppingCart, TrendingDown, Check, Minus, Plus, Truck, ExternalLink, Youtube, Zap, AlertCircle, Gift,
 } from 'lucide-react';
-import { Product, ProductOption, Setting, SelectedOption, Review } from '../lib/types';
-import { formatKRW, calcDiscountRate } from '../lib/format';
-import { addToCart, getSettingValue } from '../lib/data';
+import { Product, ProductOption, Setting, SelectedOption, Review, ShopChannel } from '../lib/types';
+import { formatKRW, calcDiscountRate, formatDate } from '../lib/format';
+import { addToCart, getSettingValue, fetchPublicTrialReviews, PublicTrialReview } from '../lib/data';
 import { Star } from 'lucide-react';
 
 function maskEmail(email: string): string {
@@ -47,18 +47,31 @@ interface Props {
   settings?: Setting[];
   reviews?: Review[];
   hasActiveSubscription?: boolean;
+  channel?: ShopChannel;
   onBack: () => void;
   onBuyNow?: (item: { product: Product; quantity: number; selected_options?: SelectedOption[] }) => void;
   onAddedToCart?: () => void;
 }
 
-export default function ProductDetail({ product, settings, reviews = [], hasActiveSubscription = true, onBack, onBuyNow, onAddedToCart }: Props) {
+export default function ProductDetail({ product, settings, reviews = [], hasActiveSubscription = true, channel = 'member', onBack, onBuyNow, onAddedToCart }: Props) {
   const [qty, setQty] = useState(1);
   const [added, setAdded] = useState(false);
   const [cartError, setCartError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [selectedImage, setSelectedImage] = useState(0);
   const [selectedOptions, setSelectedOptions] = useState<Record<number, number>>({});
+  const [trialReviews, setTrialReviews] = useState<PublicTrialReview[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setTrialReviews([]);
+    if (product?.id) {
+      fetchPublicTrialReviews(product.id).then((rows) => {
+        if (!cancelled) setTrialReviews(rows);
+      });
+    }
+    return () => { cancelled = true; };
+  }, [product?.id]);
 
   if (!product) {
     return (
@@ -72,8 +85,13 @@ export default function ProductDetail({ product, settings, reviews = [], hasActi
   }
 
   const discount = calcDiscountRate(product.original_price, product.club_price);
+  // B2B몰은 B2B 판매가, 구독자는 멤버쉽가, 미구독/비회원은 일반 판매가(정상가)
+  const sellPrice = channel === 'b2b'
+    ? (product.b2b_price ?? product.original_price)
+    : (hasActiveSubscription ? product.club_price : product.original_price);
+  const sellDiscount = calcDiscountRate(product.original_price, sellPrice);
   const allImages = [
-    product.image_url,
+    channel === 'b2b' ? (product.b2b_image_url ?? product.image_url) : product.image_url,
     ...(product.sub_images ?? []),
   ].filter(Boolean) as string[];
 
@@ -84,7 +102,7 @@ export default function ProductDetail({ product, settings, reviews = [], hasActi
     return sum + (opt.values[vi]?.price_addition ?? 0);
   }, 0);
   const allOptionsSelected = options.length === 0 || options.every((_, oi) => selectedOptions[oi] !== undefined);
-  const unitPrice = product.club_price + optionAddition;
+  const unitPrice = sellPrice + optionAddition;
   const totalPrice = unitPrice * qty;
 
   // Shipping fee calculation
@@ -110,7 +128,7 @@ export default function ProductDetail({ product, settings, reviews = [], hasActi
         const vi = selectedOptions[oi]!;
         return { name: opt.name, value: opt.values[vi].label, price_addition: opt.values[vi].price_addition };
       });
-      await addToCart(product.id, qty, opts.length > 0 ? opts : undefined);
+      await addToCart(product.id, qty, opts.length > 0 ? opts : undefined, channel);
       setAdded(true);
       onAddedToCart?.();
       setTimeout(() => setAdded(false), 2000);
@@ -149,9 +167,9 @@ export default function ProductDetail({ product, settings, reviews = [], hasActi
                   <Package className="h-12 w-12 text-slate-700" />
                 </div>
               )}
-              {discount > 0 && (
+              {sellDiscount > 0 && (
                 <div className="absolute right-4 top-4 rounded-lg bg-red-500/90 px-3 py-1.5 text-base font-bold text-white">
-                  {discount}%
+                  {sellDiscount}%
                 </div>
               )}
             </div>
@@ -179,31 +197,33 @@ export default function ProductDetail({ product, settings, reviews = [], hasActi
             <h1 className="font-gothic text-xl font-bold text-slate-800">{product.name}</h1>
             {product.sku && <p className="mt-1 text-xs text-slate-500">SKU: {product.sku}</p>}
 
-            {hasActiveSubscription ? (
+            {hasActiveSubscription || channel === 'b2b' ? (
               <>
                 <div className="mt-4 flex items-baseline gap-3">
-                  <span className="font-gothic text-2xl font-bold text-cyan">{formatKRW(product.club_price)}</span>
-                  {product.original_price > product.club_price && (
+                  <span className="font-gothic text-2xl font-bold text-cyan">{formatKRW(sellPrice)}</span>
+                  {product.original_price > sellPrice && (
                     <span className="text-base text-slate-500 line-through">{formatKRW(product.original_price)}</span>
                   )}
                 </div>
-                {discount > 0 && (
+                {sellDiscount > 0 && (
                   <div className="mt-1 text-sm text-slate-400">
-                    <span className="font-bold text-red-400">{discount}%</span> 할인 ·
-                    <span className="font-bold text-cyan"> {formatKRW(product.original_price - product.club_price)}</span> 절약
+                    <span className="font-bold text-red-400">{sellDiscount}%</span> 할인 ·
+                    <span className="font-bold text-cyan"> {formatKRW(product.original_price - sellPrice)}</span> 절약
                   </div>
                 )}
               </>
             ) : (
-              <div className="mt-4 rounded-lg border border-gold/30 bg-gold/5 px-4 py-3">
-                <div className="flex items-center gap-2">
-                  {discount > 0 && (
-                    <span className="rounded-md bg-red-500/90 px-2 py-0.5 text-sm font-bold text-white">{discount}%</span>
+              <>
+                <div className="mt-4 flex items-baseline gap-3">
+                  <span className="font-gothic text-2xl font-bold text-cyan">{formatKRW(product.original_price)}</span>
+                  {product.club_price < product.original_price && (
+                    <span className="text-base text-slate-500 line-through">{formatKRW(product.club_price)}</span>
                   )}
-                  <span className="text-sm font-medium text-gold-deep">구독 결제 시 회원 할인가 적용</span>
                 </div>
-                <p className="mt-1 text-xs text-slate-500">회원 등급 구독 후 할인가로 구매할 수 있습니다.</p>
-              </div>
+                <div className="mt-1 rounded-lg border border-gold/30 bg-gold/5 px-4 py-2 text-sm">
+                  <span className="font-medium text-gold-deep">멤버쉽 구독 시 {formatKRW(product.club_price)}</span>
+                </div>
+              </>
             )}
 
             {product.description && (
@@ -313,7 +333,7 @@ export default function ProductDetail({ product, settings, reviews = [], hasActi
               </div>
             </div>
 
-            {hasActiveSubscription && (
+            {(hasActiveSubscription || channel === 'b2b') && (
               <div className="mt-4 border-t border-navy-700 pt-4">
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-slate-400">총 상품 금액</span>
@@ -338,30 +358,24 @@ export default function ProductDetail({ product, settings, reviews = [], hasActi
               </div>
             )}
 
-            {hasActiveSubscription ? (
-              <div className="mt-4 flex gap-2">
-                <button onClick={handleAddToCart} disabled={busy || !allOptionsSelected} className="btn-ghost flex-1">
-                  {!allOptionsSelected ? (
-                    <><Package className="h-4 w-4" /> 옵션을 선택하세요</>
-                  ) : added ? (
-                    <><Check className="h-4 w-4" /> 추가됨</>
-                  ) : (
-                    <><ShoppingCart className="h-4 w-4" /> 장바구니 담기</>
-                  )}
-                </button>
-                <button
-                  onClick={handleBuyNow}
-                  disabled={!allOptionsSelected || !onBuyNow}
-                  className="btn-primary flex-1"
-                >
-                  <Zap className="h-4 w-4" /> 바로 구매
-                </button>
-              </div>
-            ) : (
-              <div className="mt-4 rounded-lg border border-navy-700 bg-navy-900/50 p-4 text-center">
-                <p className="text-sm text-slate-400">구독 결제 후 구매할 수 있습니다.</p>
-              </div>
-            )}
+            <div className="mt-4 flex gap-2">
+              <button onClick={handleAddToCart} disabled={busy || !allOptionsSelected} className="btn-ghost flex-1">
+                {!allOptionsSelected ? (
+                  <><Package className="h-4 w-4" /> 옵션을 선택하세요</>
+                ) : added ? (
+                  <><Check className="h-4 w-4" /> 추가됨</>
+                ) : (
+                  <><ShoppingCart className="h-4 w-4" /> 장바구니 담기</>
+                )}
+              </button>
+              <button
+                onClick={handleBuyNow}
+                disabled={!allOptionsSelected || !onBuyNow}
+                className="btn-primary flex-1"
+              >
+                <Zap className="h-4 w-4" /> 바로 구매
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -407,6 +421,36 @@ export default function ProductDetail({ product, settings, reviews = [], hasActi
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* 체험단 후기 링크 */}
+      {trialReviews.length > 0 && (
+        <div className="space-y-3">
+          <h2 className="font-gothic text-base font-semibold text-slate-800 flex items-center gap-2">
+            <Gift className="h-5 w-5 text-cyan" /> 체험단 후기 ({trialReviews.length})
+          </h2>
+          <div className="space-y-2">
+            {trialReviews.map((tr, i) => (
+              <a
+                key={`${tr.review_url}-${i}`}
+                href={tr.review_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="card-surface flex items-center gap-3 p-4 transition hover:border-cyan/40"
+              >
+                <Gift className="h-4 w-4 shrink-0 text-cyan" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-slate-700">
+                    {tr.review_platform || '체험단 후기'}
+                  </span>
+                  <span className="block truncate text-xs text-slate-400">{tr.review_url}</span>
+                </span>
+                {tr.completed_at && <span className="shrink-0 text-xs text-slate-400">{formatDate(tr.completed_at)}</span>}
+                <ExternalLink className="h-4 w-4 shrink-0 text-slate-400" />
+              </a>
+            ))}
           </div>
         </div>
       )}

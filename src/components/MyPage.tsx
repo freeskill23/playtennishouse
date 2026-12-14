@@ -2,11 +2,11 @@ import { useState, useEffect } from 'react';
 import {
   User as UserIcon, Mail, Calendar, Package, MapPin, Plus, Trash2,
   CheckCircle2, Clock, Truck, XCircle, CreditCard, Crown, AlertCircle,
-  ChevronRight, ArrowLeft, Search, MessageSquare, Star, Upload, X,
+  ChevronRight, ArrowLeft, Search, MessageSquare, Star, Upload, X, ExternalLink,
 } from 'lucide-react';
-import { Profile, Order, OrderItem, Address, SubscriptionPlan, OrderStatus, Inquiry, Review, TrialApplication, Product } from '../lib/types';
+import { Profile, Order, OrderItem, Address, SubscriptionPlan, OrderStatus, Inquiry, Review, TrialApplication, Product, Setting } from '../lib/types';
 import { formatKRW, formatDate, formatDateTime, getRemainingDays, formatPhoneNumber } from '../lib/format';
-import { addAddress, deleteAddress, requestOrderCancellation, createReviewWithError, useTrialApplications } from '../lib/data';
+import { addAddress, deleteAddress, requestOrderCancellation, createReviewWithError, useTrialApplications, getSettingValue } from '../lib/data';
 import AddressSearchButton from './AddressSearchButton';
 import MyInquiry from './MyInquiry';
 import MyTrials from './MyTrials';
@@ -22,7 +22,9 @@ interface Props {
   inquiries: Inquiry[];
   reviews: Review[];
   products: Product[];
+  settings: Setting[];
   onRefresh: () => void;
+  channel?: 'member' | 'b2b';
 }
 
 type Tab = 'overview' | 'orders' | 'addresses' | 'inquiries' | 'trials' | 'password';
@@ -46,6 +48,26 @@ const orderStatusConfig: Record<string, { label: string; className: string; icon
   delivered: { label: '배송 완료', className: 'border-green-500/40 text-green-400', icon: CheckCircle2 },
   cancelled: { label: '취소됨', className: 'border-slate-600 text-slate-500', icon: XCircle },
 };
+
+const CARRIER_TRACKING_URLS: Record<string, string> = {
+  'CJ대한통운': 'https://www.cjlogistics.com/ko/tool/parcel/tracking?paramInvNo=',
+  '롯데택배': 'https://www.lotteglogis.com/open/tracking?invno=',
+  '로젠택배': 'https://www.ilogen.com/web/personal/trace/',
+  '한진택배': 'https://www.hanjin.com/tracking/info.jsp?wblnum=',
+  '우체국택배': 'https://service.epost.go.kr/trace.RetrieveDomesticTrace.empost?sid=',
+  'CU편의점택배': 'https://www.cupost.co.kr/delivery/delivery.do?barcode=',
+  'GS편의점택배': 'https://www.cvsnet.co.kr/page/delivery/delivery_search.jsp?dlvry_type=domestic&barcode=',
+  '대신택배': 'https://www.ds3211.co.kr/freight/internalFreightSearch.do?billno=',
+  '경동택배': 'https://www.kdexp.com/delivery/delivery_search.jsp?barcode=',
+  '천일택배': 'https://www.chunil.co.kr/Trace.asp?slide=2&slip_no=',
+};
+
+function getTrackingUrl(carrier: string | null, trackingNumber: string): string | null {
+  if (!carrier || !trackingNumber) return null;
+  const baseUrl = CARRIER_TRACKING_URLS[carrier];
+  if (!baseUrl) return null;
+  return baseUrl + encodeURIComponent(trackingNumber);
+}
 
 function PasswordChangeSection() {
   const [currentPw, setCurrentPw] = useState('');
@@ -128,7 +150,7 @@ function PasswordChangeSection() {
   );
 }
 
-export default function MyPage({ profile, orders, orderItems, addresses, plans, inquiries, reviews, products, onRefresh }: Props) {
+export default function MyPage({ profile, orders, orderItems, addresses, plans, inquiries, reviews, products, settings, onRefresh, channel = 'member' }: Props) {
   const [tab, setTab] = useState<Tab>(loadInitialTab);
 
   useEffect(() => {
@@ -312,7 +334,7 @@ export default function MyPage({ profile, orders, orderItems, addresses, plans, 
           ['orders', '주문 내역'],
           ['addresses', '배송지 관리'],
           ['inquiries', '1:1 문의'],
-          ['trials', '체험단'],
+          ...(channel === 'b2b' ? [] : [['trials', '체험단'] as [Tab, string]]),
           ['password', '비밀번호 변경'],
         ] as [Tab, string][]).map(([k, label]) => (
           <button
@@ -584,6 +606,46 @@ export default function MyPage({ profile, orders, orderItems, addresses, plans, 
                           </div>
                         </div>
 
+                        {/* Bank transfer info — for pending manual orders */}
+                        {order.status === 'pending' && order.payment_method === 'manual' && (
+                          (() => {
+                            const bank = getSettingValue(settings, 'bank_transfer_bank');
+                            const account = getSettingValue(settings, 'bank_transfer_account');
+                            const holder = getSettingValue(settings, 'bank_transfer_holder');
+                            return (
+                              <div className="mb-4 rounded-lg border border-gold/40 bg-gold/5 p-4">
+                                <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-gold">
+                                  <AlertCircle className="h-4 w-4" /> 무통장입금 안내
+                                </div>
+                                <div className="space-y-2 text-sm">
+                                  <p className="text-slate-600">아래 계좌로 입금해 주시면 확인 후 결제 완료 처리됩니다.</p>
+                                  <div className="rounded-lg border border-gold/30 bg-white p-3">
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-xs text-slate-500">입금 은행</span>
+                                      <span className="font-medium text-slate-800">{bank ?? '—'}</span>
+                                    </div>
+                                    <div className="mt-1.5 flex items-center justify-between">
+                                      <span className="text-xs text-slate-500">계좌번호</span>
+                                      <span className="font-mono font-medium text-slate-800">{account ?? '—'}</span>
+                                    </div>
+                                    <div className="mt-1.5 flex items-center justify-between">
+                                      <span className="text-xs text-slate-500">예금주</span>
+                                      <span className="font-medium text-slate-800">{holder ?? '—'}</span>
+                                    </div>
+                                    <div className="mt-1.5 flex items-center justify-between border-t border-slate-100 pt-1.5">
+                                      <span className="text-xs text-slate-500">입금 금액</span>
+                                      <span className="font-gothic font-bold text-cyan">{formatKRW(order.total_amount)}</span>
+                                    </div>
+                                  </div>
+                                  <p className="text-xs text-slate-500">
+                                    주문 번호 {order.id.slice(0, 8)}을 입금자명과 함께 메모해 주세요. 입금 확인 후 자동으로 결제 완료 처리됩니다.
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })()
+                        )}
+
                         {/* Tracking info - only for shipped orders */}
                         {order.status === 'shipped' && (
                           <div className="mb-4 rounded-lg border border-cyan/30 bg-cyan/5 p-4">
@@ -606,6 +668,15 @@ export default function MyPage({ profile, orders, orderItems, addresses, plans, 
                                     <span className="text-slate-800">{formatDateTime(order.shipped_at)}</span>
                                   </div>
                                 )}
+                                {(() => {
+                                  const url = getTrackingUrl(order.carrier, order.tracking_number!);
+                                  if (!url) return null;
+                                  return (
+                                    <a href={url} target="_blank" rel="noopener noreferrer" className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-cyan px-3 py-1.5 text-xs font-medium text-white transition hover:bg-cyan-600">
+                                      <ExternalLink className="h-3.5 w-3.5" /> 배송조회
+                                    </a>
+                                  );
+                                })()}
                               </div>
                             ) : (
                               <div className="text-xs text-slate-500">운송장이 등록되지 않았습니다.</div>
@@ -638,6 +709,15 @@ export default function MyPage({ profile, orders, orderItems, addresses, plans, 
                                   <span className="text-slate-800">{formatDateTime(order.delivered_at)}</span>
                                 </div>
                               )}
+                              {(() => {
+                                const url = getTrackingUrl(order.carrier, order.tracking_number!);
+                                if (!url) return null;
+                                return (
+                                  <a href={url} target="_blank" rel="noopener noreferrer" className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-green-500/40 bg-green-500/5 px-3 py-1.5 text-xs font-medium text-green-600 transition hover:bg-green-500/10">
+                                    <ExternalLink className="h-3.5 w-3.5" /> 배송경로 확인
+                                  </a>
+                                );
+                              })()}
                             </div>
                           </div>
                         )}

@@ -8,6 +8,12 @@ export type SubscriptionStatus = 'none' | 'active' | 'past_due' | 'cancelled' | 
 
 export type BillingPeriod = 'monthly' | 'annual';
 
+export type ShopChannel = 'member' | 'b2b';
+
+export type ProductChannel = 'member' | 'b2b' | 'both';
+
+export type B2BStatus = 'none' | 'requested' | 'approved' | 'rejected';
+
 export interface Profile {
   id: string;
   email: string;
@@ -23,6 +29,9 @@ export interface Profile {
   subscription_expires_at: string | null;
   subscription_started_at: string | null;
   subscription_billing_period: BillingPeriod | null;
+  b2b_status: B2BStatus;
+  b2b_company_name: string | null;
+  b2b_approved_at: string | null;
   my_referral_code: string | null;
   referred_by_code: string | null;
   points: number;
@@ -70,6 +79,7 @@ export interface Product {
   club_price: number;
   description: string | null;
   image_url: string | null;
+  b2b_image_url: string | null;
   sub_images: string[] | null;
   detail_images: string[] | null;
   sku: string | null;
@@ -83,6 +93,9 @@ export interface Product {
   use_default_shipping: boolean;
   shipping_fee: number | null;
   shipping_type: string;
+  b2b_price: number | null;
+  is_b2b_active: boolean;
+  channel: ProductChannel;
   created_at: string;
 }
 
@@ -98,6 +111,7 @@ export interface CartItem {
   product_id: string;
   quantity: number;
   selected_options: SelectedOption[] | null;
+  channel: ShopChannel;
   created_at: string;
 }
 
@@ -135,6 +149,7 @@ export interface Order {
   cancelled_at: string | null;
   combined_shipping: boolean;
   trial_application_id: string | null;
+  channel: ShopChannel;
   cash_receipt_requested: boolean;
   cash_receipt_type: 'personal' | 'business' | null;
   cash_receipt_number: string | null;
@@ -237,6 +252,21 @@ export interface TrialApplication {
   updated_at: string;
 }
 
+export type B2BApplicationStatus = 'pending' | 'approved' | 'rejected';
+
+export interface B2BApplication {
+  id: string;
+  user_id: string;
+  company_name: string;
+  business_number: string | null;
+  representative_name: string | null;
+  license_path: string;
+  status: B2BApplicationStatus;
+  reject_reason: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+}
+
 export interface TrialEligibility {
   eligible: boolean;
   reason: string;
@@ -245,4 +275,33 @@ export interface TrialEligibility {
   max_per_month: number;
   max_per_year: number;
   next_eligible_date: string | null;
+}
+
+export interface GuestOrderItem {
+  product_id: string;
+  product_name: string;
+  product_image: string | null;
+  quantity: number;
+  unit_price: number;
+  option_label: string | null;
+}
+
+export interface GuestOrder {
+  id: string;
+  total_amount: number;
+  status: OrderStatus;
+  guest_name: string;
+  guest_phone: string;
+  guest_email: string | null;
+  items: GuestOrderItem[];
+  recipient_name: string;
+  recipient_phone: string;
+  address: string;
+  address_detail: string | null;
+  shipping_message: string | null;
+  shipping_fee: number;
+  payment_method: string;
+  portone_payment_id: string | null;
+  created_at: string;
+  paid_at: string | null;
 }
