@@ -8,9 +8,8 @@ import { Modal } from '../components/Modal';
 import { GallerySlideshow } from '../components/GallerySlideshow';
 import { formatWon } from '../pricing';
 import { logEvent } from '../lib/visitorLog';
-import { useRef, useEffect, useState } from 'react';
+import { useRef, useEffect } from 'react';
 import { buildShareUrl, readShareParams, sharePensionLink } from '../lib/pensionShare';
-import { EXTRA_PERSON_FEE } from '../store';
 import type { RoomName } from '../types';
 
 function PriceShownLogger({
@@ -53,6 +52,7 @@ export function PensionScreen() {
     pensionOpenMonths,
     pushToast,
     getBaseCapacityForDate,
+    getExtraPersonFeeForDate,
   } = useApp();
   const { isGuest, signInAsGuest } = useAuth();
   const logPensionEvent = (event: string, detail?: string) =>
@@ -64,7 +64,8 @@ export function PensionScreen() {
   const selectedRoomData = rooms.find((r) => r.name === selectedRoom);
   const baseCapacity = getBaseCapacityForDate(date);
   const extraPersons = Math.max(0, capacity - baseCapacity);
-  const extraFee = extraPersons * EXTRA_PERSON_FEE;
+  const extraPersonFee = getExtraPersonFeeForDate(date);
+  const extraFee = extraPersons * extraPersonFee;
   const totalPrice = getPensionPrice(date) + extraFee;
   const [modalOpen, setModalOpen] = useState(false);
   const [depositorName, setDepositorName] = useState('');
@@ -298,7 +299,7 @@ export function PensionScreen() {
                 <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 flex items-start gap-2">
                   <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
                   <p className="text-xs text-amber-800 font-semibold leading-relaxed">
-                    기준인원({baseCapacity}명)을 초과하여 인원 추가 시 1명당 {formatWon(EXTRA_PERSON_FEE)}의 추가 요금이 발생합니다.
+                    기준인원({baseCapacity}명)을 초과하여 인원 추가 시 1명당 {formatWon(extraPersonFee)}의 추가 요금이 발생합니다.
                     현재 추가 인원 {extraPersons}명 · 추가 요금 {formatWon(extraFee)}
                   </p>
                 </div>

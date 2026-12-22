@@ -55,6 +55,8 @@ import type { CourtPricing, BBQPricing, CourtWeekdaySchedule } from './pricing';
 // Pension reserved on a date blocks court from 15:00 that day to 11:00 next day.
 const PENSION_BLOCK_START_HOUR = 15;
 export const EXTRA_PERSON_FEE = 100000;
+const PENSION_EXTRA_FEE_MIN = 0;
+const PENSION_EXTRA_FEE_MAX = 1000000;
 const PENSION_BLOCK_END_HOUR = 11;
 
 export type TelegramTemplateKey =
@@ -300,6 +302,14 @@ interface AppState {
   pensionSunMonBaseCapacity: number;
   getBaseCapacityForDate: (dateStr: string) => number;
   updatePensionBaseCapacity: (weekday: number, friSat: number, satSun: number, sunMon: number) => void;
+
+  // pension extra person fee per day type (기준인원 초과 1인당 추가요금)
+  pensionWeekdayExtraFee: number;
+  pensionFriSatExtraFee: number;
+  pensionSatSunExtraFee: number;
+  pensionSunMonExtraFee: number;
+  getExtraPersonFeeForDate: (dateStr: string) => number;
+  updatePensionExtraFees: (weekday: number, friSat: number, satSun: number, sunMon: number) => void;
 
   // court pricing
   courtPricing: CourtPricing;
@@ -925,6 +935,10 @@ export function AppProvider({ children, authUser }: { children: ReactNode; authU
   const [pensionFriSatBaseCapacity, setPensionFriSatBaseCapacity] = useState(4);
   const [pensionSatSunBaseCapacity, setPensionSatSunBaseCapacity] = useState(4);
   const [pensionSunMonBaseCapacity, setPensionSunMonBaseCapacity] = useState(4);
+  const [pensionWeekdayExtraFee, setPensionWeekdayExtraFee] = useState(EXTRA_PERSON_FEE);
+  const [pensionFriSatExtraFee, setPensionFriSatExtraFee] = useState(EXTRA_PERSON_FEE);
+  const [pensionSatSunExtraFee, setPensionSatSunExtraFee] = useState(EXTRA_PERSON_FEE);
+  const [pensionSunMonExtraFee, setPensionSunMonExtraFee] = useState(EXTRA_PERSON_FEE);
   const [pensionPriceOverrides, setPensionPriceOverrides] = useState<Record<string, number>>({});
   const [courtPricing, setCourtPricing] = useState<CourtPricing>(DEFAULT_COURT_PRICING);
   const [bbqPricing, setBbqPricing] = useState<BBQPricing>(DEFAULT_BBQ_PRICING);
@@ -947,7 +961,7 @@ export function AppProvider({ children, authUser }: { children: ReactNode; authU
     if (!supabaseConfigured) return;
     const { data, error } = await supabase
       .from('settings')
-      .select('banner_image_url, banner_gradient_colors, logo_image_url, pension_weekday_price, pension_weekend_price, pension_fri_sat_price, pension_sat_sun_price, pension_sun_mon_price, pension_price_overrides, temp_holidays, bank_name, bank_account_number, bank_account_holder, court_pricing, telegram_bot_token, telegram_chat_id, telegram_message_templates, court_open_days, pension_open_months, pension_weekday_base_capacity, pension_weekend_base_capacity, pension_fri_sat_base_capacity, pension_sat_sun_base_capacity, pension_sun_mon_base_capacity, bbq_day_start_hour, bbq_night_start_hour, bbq_base_hours, bbq_base_capacity, bbq_day_price, bbq_night_price, bbq_extra_person_fee, bbq_extra_hour_fee, bbq_open_days, bbq_open_weekdays, bbq_open_weekday_schedules, court_open_weekday_schedules')
+      .select('banner_image_url, banner_gradient_colors, logo_image_url, pension_weekday_price, pension_weekend_price, pension_fri_sat_price, pension_sat_sun_price, pension_sun_mon_price, pension_price_overrides, temp_holidays, bank_name, bank_account_number, bank_account_holder, court_pricing, telegram_bot_token, telegram_chat_id, telegram_message_templates, court_open_days, pension_open_months, pension_weekday_base_capacity, pension_weekend_base_capacity, pension_fri_sat_base_capacity, pension_sat_sun_base_capacity, pension_sun_mon_base_capacity, pension_weekday_extra_person_fee, pension_fri_sat_extra_person_fee, pension_sat_sun_extra_person_fee, pension_sun_mon_extra_person_fee, bbq_day_start_hour, bbq_night_start_hour, bbq_base_hours, bbq_base_capacity, bbq_day_price, bbq_night_price, bbq_extra_person_fee, bbq_extra_hour_fee, bbq_open_days, bbq_open_weekdays, bbq_open_weekday_schedules, court_open_weekday_schedules')
       .eq('id', 1)
       .maybeSingle();
     if (error) {
@@ -975,6 +989,10 @@ export function AppProvider({ children, authUser }: { children: ReactNode; authU
       if (data.pension_fri_sat_base_capacity != null) setPensionFriSatBaseCapacity(data.pension_fri_sat_base_capacity);
       if (data.pension_sat_sun_base_capacity != null) setPensionSatSunBaseCapacity(data.pension_sat_sun_base_capacity);
       if (data.pension_sun_mon_base_capacity != null) setPensionSunMonBaseCapacity(data.pension_sun_mon_base_capacity);
+      if (data.pension_weekday_extra_person_fee != null) setPensionWeekdayExtraFee(data.pension_weekday_extra_person_fee);
+      if (data.pension_fri_sat_extra_person_fee != null) setPensionFriSatExtraFee(data.pension_fri_sat_extra_person_fee);
+      if (data.pension_sat_sun_extra_person_fee != null) setPensionSatSunExtraFee(data.pension_sat_sun_extra_person_fee);
+      if (data.pension_sun_mon_extra_person_fee != null) setPensionSunMonExtraFee(data.pension_sun_mon_extra_person_fee);
       if (data.pension_price_overrides) setPensionPriceOverrides(data.pension_price_overrides as Record<string, number>);
       if (Array.isArray(data.temp_holidays)) setTempHolidays(data.temp_holidays as string[]);
       if (data.court_pricing) setCourtPricing(data.court_pricing as CourtPricing);
@@ -1013,7 +1031,7 @@ export function AppProvider({ children, authUser }: { children: ReactNode; authU
     const load = async () => {
       const { data, error } = await supabase
         .from('settings')
-        .select('banner_image_url, banner_gradient_colors, logo_image_url, pension_weekday_price, pension_weekend_price, pension_fri_sat_price, pension_sat_sun_price, pension_sun_mon_price, pension_price_overrides, temp_holidays, bank_name, bank_account_number, bank_account_holder, court_pricing, telegram_bot_token, telegram_chat_id, telegram_message_templates, court_open_days, pension_open_months, pension_weekday_base_capacity, pension_weekend_base_capacity, pension_fri_sat_base_capacity, pension_sat_sun_base_capacity, pension_sun_mon_base_capacity, bbq_day_start_hour, bbq_night_start_hour, bbq_base_hours, bbq_base_capacity, bbq_day_price, bbq_night_price, bbq_extra_person_fee, bbq_extra_hour_fee, bbq_open_days, bbq_open_weekdays, bbq_open_weekday_schedules, court_open_weekday_schedules')
+        .select('banner_image_url, banner_gradient_colors, logo_image_url, pension_weekday_price, pension_weekend_price, pension_fri_sat_price, pension_sat_sun_price, pension_sun_mon_price, pension_price_overrides, temp_holidays, bank_name, bank_account_number, bank_account_holder, court_pricing, telegram_bot_token, telegram_chat_id, telegram_message_templates, court_open_days, pension_open_months, pension_weekday_base_capacity, pension_weekend_base_capacity, pension_fri_sat_base_capacity, pension_sat_sun_base_capacity, pension_sun_mon_base_capacity, pension_weekday_extra_person_fee, pension_fri_sat_extra_person_fee, pension_sat_sun_extra_person_fee, pension_sun_mon_extra_person_fee, bbq_day_start_hour, bbq_night_start_hour, bbq_base_hours, bbq_base_capacity, bbq_day_price, bbq_night_price, bbq_extra_person_fee, bbq_extra_hour_fee, bbq_open_days, bbq_open_weekdays, bbq_open_weekday_schedules, court_open_weekday_schedules')
         .eq('id', 1)
         .maybeSingle();
       if (cancelled) return;
@@ -1045,6 +1063,10 @@ export function AppProvider({ children, authUser }: { children: ReactNode; authU
         if (data.pension_fri_sat_base_capacity != null) setPensionFriSatBaseCapacity(data.pension_fri_sat_base_capacity);
         if (data.pension_sat_sun_base_capacity != null) setPensionSatSunBaseCapacity(data.pension_sat_sun_base_capacity);
         if (data.pension_sun_mon_base_capacity != null) setPensionSunMonBaseCapacity(data.pension_sun_mon_base_capacity);
+        if (data.pension_weekday_extra_person_fee != null) setPensionWeekdayExtraFee(data.pension_weekday_extra_person_fee);
+        if (data.pension_fri_sat_extra_person_fee != null) setPensionFriSatExtraFee(data.pension_fri_sat_extra_person_fee);
+        if (data.pension_sat_sun_extra_person_fee != null) setPensionSatSunExtraFee(data.pension_sat_sun_extra_person_fee);
+        if (data.pension_sun_mon_extra_person_fee != null) setPensionSunMonExtraFee(data.pension_sun_mon_extra_person_fee);
         if (data.pension_price_overrides) setPensionPriceOverrides(data.pension_price_overrides as Record<string, number>);
         if (Array.isArray(data.temp_holidays)) setTempHolidays(data.temp_holidays as string[]);
         if (data.court_pricing) setCourtPricing(data.court_pricing as CourtPricing);
@@ -1184,6 +1206,49 @@ export function AppProvider({ children, authUser }: { children: ReactNode; authU
           });
       }
       pushToast('펜션 기본 요금이 변경되었습니다.');
+    },
+    [pushToast],
+  );
+
+  const getExtraPersonFeeForDate = useCallback(
+    (dateStr: string) => {
+      const day = new Date(dateStr + 'T00:00:00').getDay();
+      if (day === 5) return pensionFriSatExtraFee; // 금토(1박)
+      if (day === 6) return pensionSatSunExtraFee; // 토일(1박)
+      if (day === 0) return pensionSunMonExtraFee; // 일월(1박)
+      const isHolidayDate = isPensionWeekendOrHoliday(dateStr) || tempHolidays.includes(dateStr);
+      return isHolidayDate ? pensionFriSatExtraFee : pensionWeekdayExtraFee;
+    },
+    [pensionWeekdayExtraFee, pensionFriSatExtraFee, pensionSatSunExtraFee, pensionSunMonExtraFee, tempHolidays],
+  );
+
+  const updatePensionExtraFees = useCallback(
+    (weekday: number, friSat: number, satSun: number, sunMon: number) => {
+      const clamp = (v: number) => Math.min(PENSION_EXTRA_FEE_MAX, Math.max(PENSION_EXTRA_FEE_MIN, Math.round(v) || 0));
+      const wd = clamp(weekday);
+      const fs = clamp(friSat);
+      const ss = clamp(satSun);
+      const sm = clamp(sunMon);
+      setPensionWeekdayExtraFee(wd);
+      setPensionFriSatExtraFee(fs);
+      setPensionSatSunExtraFee(ss);
+      setPensionSunMonExtraFee(sm);
+      if (supabaseConfigured) {
+        supabase
+          .from('settings')
+          .upsert({
+            id: 1,
+            pension_weekday_extra_person_fee: wd,
+            pension_fri_sat_extra_person_fee: fs,
+            pension_sat_sun_extra_person_fee: ss,
+            pension_sun_mon_extra_person_fee: sm,
+            updated_at: new Date().toISOString(),
+          })
+          .then(({ error }) => {
+            if (error) pushToast('추가 요금 저장 실패', 'error');
+          });
+      }
+      pushToast('기준인원 초과 추가 요금이 변경되었습니다.');
     },
     [pushToast],
   );
@@ -1866,7 +1931,7 @@ export function AppProvider({ children, authUser }: { children: ReactNode; authU
         capacity: input.capacity,
         status: hasCompleted ? '신청' : '신청', // 신청 first; admin moves to 입금대기/승인대기/예약완료
         waitingSequence: hasCompleted || hasPending ? (reservations.filter((r) => r.type === 'pension' && r.date === input.date && r.targetId === input.roomId && r.waitingSequence !== null).length + 1) : null,
-        amount: getPensionPrice(input.date) + Math.max(0, input.capacity - getBaseCapacityForDate(input.date)) * EXTRA_PERSON_FEE,
+        amount: getPensionPrice(input.date) + Math.max(0, input.capacity - getBaseCapacityForDate(input.date)) * getExtraPersonFeeForDate(input.date),
         createdAt: Date.now(),
         batchId,
         depositorName: input.depositorName,
@@ -2036,7 +2101,7 @@ export function AppProvider({ children, authUser }: { children: ReactNode; authU
         capacity: input.capacity,
         status: '예약완료',
         waitingSequence: null,
-        amount: getPensionPrice(input.date) + Math.max(0, input.capacity - getBaseCapacityForDate(input.date)) * EXTRA_PERSON_FEE,
+        amount: getPensionPrice(input.date) + Math.max(0, input.capacity - getBaseCapacityForDate(input.date)) * getExtraPersonFeeForDate(input.date),
         createdAt: Date.now(),
         depositorName: input.label.trim(),
         depositorPhone: input.phone,
@@ -2046,7 +2111,7 @@ export function AppProvider({ children, authUser }: { children: ReactNode; authU
       pushToast(`관리자 펜션 예약 완료: ${room.name} ${input.capacity}명`);
       return { ok: true, reservation };
     },
-    [rooms, reservations, currentUserId, isPensionBlockedByCourt, isPensionBlockedByGameDay, getPensionPrice, getBaseCapacityForDate, pushToast, upsertReservationToSupabase],
+    [rooms, reservations, currentUserId, isPensionBlockedByCourt, isPensionBlockedByGameDay, getPensionPrice, getBaseCapacityForDate, getExtraPersonFeeForDate, pushToast, upsertReservationToSupabase],
   );
 
   const createBBQReservation = useCallback(
@@ -3386,6 +3451,12 @@ export function AppProvider({ children, authUser }: { children: ReactNode; authU
     pensionSunMonBaseCapacity,
     getBaseCapacityForDate,
     updatePensionBaseCapacity,
+    getExtraPersonFeeForDate,
+    updatePensionExtraFees,
+    pensionWeekdayExtraFee,
+    pensionFriSatExtraFee,
+    pensionSatSunExtraFee,
+    pensionSunMonExtraFee,
     courtPricing,
     updateCourtPricing,
     bbqPricing,

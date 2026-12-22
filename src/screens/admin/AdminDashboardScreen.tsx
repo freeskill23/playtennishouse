@@ -82,6 +82,12 @@ export function AdminDashboardScreen() {
     pensionSatSunBaseCapacity,
     pensionSunMonBaseCapacity,
     updatePensionBaseCapacity,
+    getExtraPersonFeeForDate,
+    updatePensionExtraFees,
+    pensionWeekdayExtraFee,
+    pensionFriSatExtraFee,
+    pensionSatSunExtraFee,
+    pensionSunMonExtraFee,
   } = useApp();
   const [cancelTarget, setCancelTarget] = useState<{ id: string; label: string } | null>(null);
   const [adminReserveTarget, setAdminReserveTarget] = useState<{ court: CourtName; slot: string } | null>(null);
@@ -95,6 +101,7 @@ export function AdminDashboardScreen() {
   const [limitsEdit, setLimitsEdit] = useState({ court: '', pension: '' });
   const [priceEdit, setPriceEdit] = useState({ weekday: pensionWeekdayPrice, friSat: pensionFriSatPrice, satSun: pensionSatSunPrice, sunMon: pensionSunMonPrice });
   const [baseCapacityEdit, setBaseCapacityEdit] = useState({ weekday: pensionWeekdayBaseCapacity, friSat: pensionFriSatBaseCapacity, satSun: pensionSatSunBaseCapacity, sunMon: pensionSunMonBaseCapacity });
+  const [extraFeeEdit, setExtraFeeEdit] = useState({ weekday: pensionWeekdayExtraFee, friSat: pensionFriSatExtraFee, satSun: pensionSatSunExtraFee, sunMon: pensionSunMonExtraFee });
   const [datePriceInput, setDatePriceInput] = useState<string>('');
   const [bannerUrlInput, setBannerUrlInput] = useState('');
   const [logoUrlInput, setLogoUrlInput] = useState('');
@@ -115,6 +122,10 @@ export function AdminDashboardScreen() {
   useEffect(() => {
     setBaseCapacityEdit({ weekday: pensionWeekdayBaseCapacity, friSat: pensionFriSatBaseCapacity, satSun: pensionSatSunBaseCapacity, sunMon: pensionSunMonBaseCapacity });
   }, [pensionWeekdayBaseCapacity, pensionFriSatBaseCapacity, pensionSatSunBaseCapacity, pensionSunMonBaseCapacity]);
+
+  useEffect(() => {
+    setExtraFeeEdit({ weekday: pensionWeekdayExtraFee, friSat: pensionFriSatExtraFee, satSun: pensionSatSunExtraFee, sunMon: pensionSunMonExtraFee });
+  }, [pensionWeekdayExtraFee, pensionFriSatExtraFee, pensionSatSunExtraFee, pensionSunMonExtraFee]);
 
   // Sync bankEdit when bankAccount loads/updates from Supabase
   useEffect(() => {
@@ -186,6 +197,16 @@ export function AdminDashboardScreen() {
 
   const handleSaveBaseCapacity = () => {
     updatePensionBaseCapacity(baseCapacityEdit.weekday, baseCapacityEdit.friSat, baseCapacityEdit.satSun, baseCapacityEdit.sunMon);
+  };
+
+  const extraFeeDirty =
+    extraFeeEdit.weekday !== pensionWeekdayExtraFee ||
+    extraFeeEdit.friSat !== pensionFriSatExtraFee ||
+    extraFeeEdit.satSun !== pensionSatSunExtraFee ||
+    extraFeeEdit.sunMon !== pensionSunMonExtraFee;
+
+  const handleSaveExtraFees = () => {
+    updatePensionExtraFees(extraFeeEdit.weekday, extraFeeEdit.friSat, extraFeeEdit.satSun, extraFeeEdit.sunMon);
   };
 
   const currentDatePrice = getPensionPrice(date);
@@ -618,7 +639,7 @@ export function AdminDashboardScreen() {
         {/* Base capacity (기준인원) */}
         <div className="mb-4 border-t border-slate-100 pt-4">
           <p className="text-xs font-bold text-navy-500 mb-2">기준인원 설정</p>
-          <p className="text-[11px] text-slate-400 mb-3">기준인원 초과 시 1인당 100,000원이 추가됩니다. 체크인 요일별로 기준인원을 설정할 수 있습니다. (금요일 체크인 → 금토, 토요일 체크인 → 토일, 일요일 체크인 → 일월)</p>
+          <p className="text-[11px] text-slate-400 mb-3">체크인 요일별로 기준인원을 설정할 수 있습니다. (금요일 체크인 → 금토, 토요일 체크인 → 토일, 일요일 체크인 → 일월)</p>
           <div className="grid sm:grid-cols-2 gap-3">
             <label className="block">
               <span className="text-xs font-semibold text-navy-600 mb-1 block">평일 기준인원 (월~목)</span>
@@ -692,6 +713,83 @@ export function AdminDashboardScreen() {
               }`}
             >
               <Save size={14} /> 기준인원 저장
+            </button>
+          </div>
+        </div>
+
+        {/* Extra person fee per day type (기준인원 초과 추가요금) */}
+        <div className="mb-4 border-t border-slate-100 pt-4">
+          <p className="text-xs font-bold text-navy-500 mb-2">기준인원 초과 추가요금 설정</p>
+          <p className="text-[11px] text-slate-400 mb-3">기준인원을 초과한 인원 1명당 부과되는 추가 요금을 요일별로 설정할 수 있습니다. (금요일 체크인 → 금토, 토요일 체크인 → 토일, 일요일 체크인 → 일월)</p>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <label className="block">
+              <span className="text-xs font-semibold text-navy-600 mb-1 block">평일 추가요금 (월~목)</span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  step={10000}
+                  min={0}
+                  value={extraFeeEdit.weekday}
+                  onChange={(e) => setExtraFeeEdit((s) => ({ ...s, weekday: Math.max(0, Number(e.target.value)) }))}
+                  className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-navy-900 focus:border-volt-400 focus:ring-2 focus:ring-volt-100 outline-none"
+                />
+                <span className="text-xs text-slate-400 shrink-0">원</span>
+              </div>
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-navy-600 mb-1 block">금토 (1박) 추가요금</span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  step={10000}
+                  min={0}
+                  value={extraFeeEdit.friSat}
+                  onChange={(e) => setExtraFeeEdit((s) => ({ ...s, friSat: Math.max(0, Number(e.target.value)) }))}
+                  className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-navy-900 focus:border-volt-400 focus:ring-2 focus:ring-volt-100 outline-none"
+                />
+                <span className="text-xs text-slate-400 shrink-0">원</span>
+              </div>
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-navy-600 mb-1 block">토일 (1박) 추가요금</span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  step={10000}
+                  min={0}
+                  value={extraFeeEdit.satSun}
+                  onChange={(e) => setExtraFeeEdit((s) => ({ ...s, satSun: Math.max(0, Number(e.target.value)) }))}
+                  className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-navy-900 focus:border-volt-400 focus:ring-2 focus:ring-volt-100 outline-none"
+                />
+                <span className="text-xs text-slate-400 shrink-0">원</span>
+              </div>
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-navy-600 mb-1 block">일월 (1박) 추가요금</span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  step={10000}
+                  min={0}
+                  value={extraFeeEdit.sunMon}
+                  onChange={(e) => setExtraFeeEdit((s) => ({ ...s, sunMon: Math.max(0, Number(e.target.value)) }))}
+                  className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-navy-900 focus:border-volt-400 focus:ring-2 focus:ring-volt-100 outline-none"
+                />
+                <span className="text-xs text-slate-400 shrink-0">원</span>
+              </div>
+            </label>
+          </div>
+          <div className="flex justify-end mt-2">
+            <button
+              onClick={handleSaveExtraFees}
+              disabled={!extraFeeDirty}
+              className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-bold transition ${
+                extraFeeDirty
+                  ? 'bg-volt-500 text-navy-950 hover:bg-volt-400 shadow-volt'
+                  : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+              }`}
+            >
+              <Save size={14} /> 추가요금 저장
             </button>
           </div>
         </div>
